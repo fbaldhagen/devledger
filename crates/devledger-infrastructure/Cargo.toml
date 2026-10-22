@@ -1,0 +1,18 @@
+[package]
+name = "devledger-infrastructure"
+description = "DevLedger adapters: logging, filesystem locations and (later) SQLite, Git CLI and GitHub."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+devledger-application.workspace = true
+devledger-domain.workspace = true
+directories.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[lints]
+workspace = true
