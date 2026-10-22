@@ -1,0 +1,53 @@
+# --- Rust / Cargo ---
+# Existing rules:
+debug/
+target/
+**/*.rs.bk
+*.pdb
+
+# Cargo backup files
+Cargo.lock.old
+
+# --- Local environment and secrets ---
+.env
+.env.*
+!.env.example
+!.env.template
+
+# --- Local databases ---
+*.db
+*.db-*
+*.sqlite
+*.sqlite3
+*.sqlite-*
+*.sqlite3-*
+
+# --- Logs ---
+*.log
+
+# --- IDEs and editors ---
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# --- Generated build and distribution output ---
+/build/
+/dist/
+/out/
+
+# --- Test coverage and profiling ---
+/coverage/
+lcov.info
+*.profraw
+*.profdata
+
+# --- Linux packages ---
+*.deb
+*.rpm
+*.AppImage
+*.flatpak
+
+# --- OS noise ---
+.DS_Store

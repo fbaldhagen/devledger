@@ -1,0 +1,50 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/devledger",
+    "crates/devledger-domain",
+    "crates/devledger-application",
+    "crates/devledger-infrastructure",
+    "crates/devledger-ui",
+]
+default-members = ["crates/devledger"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+publish = false
+authors = ["DevLedger contributors"]
+repository = ""
+
+[workspace.dependencies]
+# Internal crates
+devledger-domain = { path = "crates/devledger-domain" }
+devledger-application = { path = "crates/devledger-application" }
+devledger-infrastructure = { path = "crates/devledger-infrastructure" }
+devledger-ui = { path = "crates/devledger-ui" }
+
+# External crates (versions are constrained to a compatible minor line)
+directories = "5"
+gtk4 = { version = "0.9", features = ["v4_14"] }
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_debug_implementations = "warn"
+unused_must_use = "deny"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
