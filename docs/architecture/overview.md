@@ -39,6 +39,13 @@ See [ADR 0002](../decisions/0002-background-execution.md). In short: one
 bounded Tokio runtime for all background work; results return to the GTK main
 context through `BackgroundRunner`.
 
+## Persistence
+
+See [ADR 0004](../decisions/0004-sqlite-persistence-strategy.md). Ports are
+synchronous traits in `devledger-application::ports`; `SqliteStore` in
+`devledger-infrastructure` implements all of them. The composition root builds
+`AppServices` (project and repository use cases) and hands it to the UI.
+
 ## Where things will go
 
 | Spec area | Crate / module (planned) |

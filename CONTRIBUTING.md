@@ -45,4 +45,7 @@ cargo test --workspace
 - No GTK, SQLite, HTTP or process code in `domain` or `application`.
 - Never block the GTK main thread; use `devledger_ui::bridge::BackgroundRunner`.
 - Never log tokens, private notes or full diffs.
+- Schema changes are new files in
+  `crates/devledger-infrastructure/src/persistence/migrations/`; never edit a
+  released migration.
 - Consequential decisions get an ADR in `docs/decisions/`.
