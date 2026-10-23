@@ -1,4 +1,7 @@
-use devledger_domain::projects::ProjectNameError;
+use devledger_domain::common::NameError;
+use devledger_domain::repositories::CheckoutPathError;
+
+use crate::ports::StoreError;
 
 /// Convenience alias used by application-layer operations.
 pub type ApplicationResult<T> = Result<T, ApplicationError>;
@@ -6,17 +9,25 @@ pub type ApplicationResult<T> = Result<T, ApplicationError>;
 /// Errors surfaced by application use cases.
 ///
 /// Presentation code should map these to user-facing messages; infrastructure
-/// details must be wrapped in [`ApplicationError::Unavailable`] rather than
-/// leaked as concrete library error types.
+/// details are wrapped in [`ApplicationError::Unavailable`] rather than leaked
+/// as concrete library error types.
 #[derive(Debug, thiserror::Error)]
 pub enum ApplicationError {
-    /// The caller supplied input that violates a domain rule.
-    #[error("invalid project name: {0}")]
-    InvalidProjectName(#[from] ProjectNameError),
+    /// The caller supplied a name that violates a domain rule.
+    #[error("invalid name: {0}")]
+    InvalidName(#[from] NameError),
+
+    /// The caller supplied a path that cannot identify a checkout.
+    #[error("invalid checkout path: {0}")]
+    InvalidCheckoutPath(#[from] CheckoutPathError),
 
     /// A requested entity does not exist.
     #[error("{entity} not found")]
     NotFound { entity: &'static str },
+
+    /// The operation conflicts with existing data.
+    #[error("{reason}")]
+    Conflict { reason: &'static str },
 
     /// An external resource (database, Git, network, ...) failed.
     #[error("{resource} is unavailable")]
@@ -25,4 +36,17 @@ pub enum ApplicationError {
         #[source]
         source: Box<dyn std::error::Error + Send + Sync>,
     },
+}
+
+impl From<StoreError> for ApplicationError {
+    fn from(error: StoreError) -> Self {
+        match error {
+            StoreError::NotFound { entity } => Self::NotFound { entity },
+            StoreError::Conflict { reason } => Self::Conflict { reason },
+            StoreError::Backend(source) => Self::Unavailable {
+                resource: "storage",
+                source,
+            },
+        }
+    }
 }

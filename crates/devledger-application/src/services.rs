@@ -1,0 +1,11 @@
+use crate::projects::ProjectService;
+use crate::repositories::RepositoryService;
+
+/// The set of use-case services handed to the presentation layer.
+///
+/// Built once by the composition root; cloning is cheap (shared `Arc`s).
+#[derive(Debug, Clone)]
+pub struct AppServices {
+    pub projects: ProjectService,
+    pub repositories: RepositoryService,
+}
