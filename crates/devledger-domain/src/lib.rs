@@ -1,6 +1,8 @@
 //! Core DevLedger business concepts and rules.
 //!
-//! This crate must stay free of GTK, SQLite, HTTP clients and process
+//! This crate must stay free of GTK, `SQLite`, HTTP clients and process
 //! execution. See `docs/architecture/overview.md` for the dependency rules.
 
+pub mod common;
 pub mod projects;
+pub mod repositories;

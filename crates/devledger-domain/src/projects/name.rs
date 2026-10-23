@@ -1,5 +1,7 @@
 use std::fmt;
 
+use crate::common::{NameError, normalise_name};
+
 /// Maximum number of Unicode scalar values allowed in a project name.
 pub const MAX_PROJECT_NAME_LEN: usize = 120;
 
@@ -10,33 +12,10 @@ pub const MAX_PROJECT_NAME_LEN: usize = 120;
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ProjectName(String);
 
-/// Reasons a raw string is not a valid [`ProjectName`].
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum ProjectNameError {
-    #[error("project name must not be empty")]
-    Empty,
-    #[error("project name must be at most {max} characters")]
-    TooLong { max: usize },
-    #[error("project name must not contain control characters")]
-    ContainsControlCharacters,
-}
-
 impl ProjectName {
     /// Validates `raw` and returns a trimmed [`ProjectName`].
-    pub fn new(raw: impl AsRef<str>) -> Result<Self, ProjectNameError> {
-        let trimmed = raw.as_ref().trim();
-        if trimmed.is_empty() {
-            return Err(ProjectNameError::Empty);
-        }
-        if trimmed.chars().count() > MAX_PROJECT_NAME_LEN {
-            return Err(ProjectNameError::TooLong {
-                max: MAX_PROJECT_NAME_LEN,
-            });
-        }
-        if trimmed.chars().any(char::is_control) {
-            return Err(ProjectNameError::ContainsControlCharacters);
-        }
-        Ok(Self(trimmed.to_owned()))
+    pub fn new(raw: impl AsRef<str>) -> Result<Self, NameError> {
+        normalise_name(raw.as_ref(), MAX_PROJECT_NAME_LEN).map(Self)
     }
 
     #[must_use]
@@ -63,15 +42,15 @@ mod tests {
 
     #[test]
     fn rejects_empty_and_blank() {
-        assert_eq!(ProjectName::new(""), Err(ProjectNameError::Empty));
-        assert_eq!(ProjectName::new("   \t"), Err(ProjectNameError::Empty));
+        assert_eq!(ProjectName::new(""), Err(NameError::Empty));
+        assert_eq!(ProjectName::new("   \t"), Err(NameError::Empty));
     }
 
     #[test]
     fn rejects_control_characters() {
         assert_eq!(
             ProjectName::new("bad\u{0007}name"),
-            Err(ProjectNameError::ContainsControlCharacters)
+            Err(NameError::ContainsControlCharacters)
         );
     }
 
@@ -83,7 +62,7 @@ mod tests {
         let over_limit = "é".repeat(MAX_PROJECT_NAME_LEN + 1);
         assert_eq!(
             ProjectName::new(&over_limit),
-            Err(ProjectNameError::TooLong {
+            Err(NameError::TooLong {
                 max: MAX_PROJECT_NAME_LEN
             })
         );
