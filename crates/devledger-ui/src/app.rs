@@ -1,6 +1,7 @@
 use gtk4::prelude::*;
 use std::process::ExitCode;
 
+use devledger_application::AppServices;
 use gtk4::{Application, ApplicationWindow, Label, gio};
 use tokio::runtime::Handle;
 
@@ -14,14 +15,14 @@ const DEFAULT_WINDOW_SIZE: (i32, i32) = (1280, 800);
 
 /// Builds the GTK application and runs its main loop until the user quits.
 #[must_use]
-pub fn run(runtime: Handle) -> ExitCode {
+pub fn run(runtime: Handle, services: AppServices) -> ExitCode {
     let application = Application::builder()
         .application_id(APPLICATION_ID)
         .build();
 
     let runner = BackgroundRunner::new(runtime);
     application.connect_startup(register_actions);
-    application.connect_activate(move |app| present_main_window(app, &runner));
+    application.connect_activate(move |app| present_main_window(app, &runner, &services));
 
     // Arguments are handled by the binary, not forwarded to GTK.
     let code = application.run_with_args::<&str>(&[]);
@@ -36,7 +37,7 @@ fn register_actions(app: &Application) {
     app.set_accels_for_action("app.quit", &["<Control>q"]);
 }
 
-fn present_main_window(app: &Application, _runner: &BackgroundRunner) {
+fn present_main_window(app: &Application, _runner: &BackgroundRunner, _services: &AppServices) {
     if let Some(window) = app.active_window() {
         window.present();
         return;
