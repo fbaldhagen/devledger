@@ -23,7 +23,7 @@ jobs:
             build-essential pkg-config libgtk-4-dev git
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@1.97.0
         with:
           components: rustfmt, clippy
 
