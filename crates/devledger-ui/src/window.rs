@@ -1,0 +1,184 @@
+use std::rc::Rc;
+
+use devledger_application::AppServices;
+use gtk4 as gtk;
+use gtk4::prelude::*;
+use gtk4::{gio, glib};
+
+use crate::bridge::BackgroundRunner;
+use crate::components::{Banner, first_available};
+use crate::context::UiContext;
+use crate::navigation::Section;
+use crate::views::{ProjectsView, RepositoriesView, placeholder};
+
+const DEFAULT_WINDOW_SIZE: (i32, i32) = (1280, 800);
+const SIDEBAR_WIDTH: i32 = 210;
+const START_SECTION: Section = Section::Projects;
+
+/// Builds the main window: navigation sidebar, banner and section pages.
+pub fn build(
+    app: &gtk::Application,
+    runner: &BackgroundRunner,
+    services: &AppServices,
+) -> gtk::ApplicationWindow {
+    let banner = Banner::new();
+    let ctx = UiContext::new(runner.clone(), services.clone(), banner.clone());
+
+    let projects = ProjectsView::new(&ctx);
+    let repositories = RepositoriesView::new(&ctx);
+
+    let pages = gtk::Stack::builder().hexpand(true).vexpand(true).build();
+    for section in Section::ALL {
+        let page: gtk::Widget = match section {
+            Section::Projects => projects.widget().clone().upcast(),
+            Section::Repositories => repositories.widget().clone().upcast(),
+            other => placeholder(other),
+        };
+        pages.add_named(&page, Some(section.id()));
+    }
+
+    // Single path for showing a section, used by the sidebar, shortcuts and refresh.
+    let enter_section: Rc<dyn Fn(Section)> = Rc::new({
+        let pages = pages.clone();
+        move |section| {
+            pages.set_visible_child_name(section.id());
+            // Data is refreshed every time a section is entered.
+            match section {
+                Section::Projects => projects.reload(),
+                Section::Repositories => repositories.reload(),
+                _ => {}
+            }
+        }
+    });
+
+    let sidebar = build_sidebar();
+    sidebar.connect_row_selected({
+        let enter_section = Rc::clone(&enter_section);
+        move |_, row| {
+            if let Some(section) = row.and_then(section_of_row) {
+                enter_section(section);
+            }
+        }
+    });
+    let sidebar_scroller = gtk::ScrolledWindow::builder()
+        .child(&sidebar)
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .build();
+
+    let main = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .build();
+    main.append(banner.widget());
+    main.append(&pages);
+
+    let layout = gtk::Paned::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .start_child(&sidebar_scroller)
+        .end_child(&main)
+        .position(SIDEBAR_WIDTH)
+        .resize_start_child(false)
+        .shrink_start_child(false)
+        .shrink_end_child(false)
+        .build();
+
+    let window = gtk::ApplicationWindow::builder()
+        .application(app)
+        .title("DevLedger")
+        .default_width(DEFAULT_WINDOW_SIZE.0)
+        .default_height(DEFAULT_WINDOW_SIZE.1)
+        .child(&layout)
+        .build();
+
+    register_actions(app, &window, &sidebar, &enter_section);
+    select_section(&sidebar, START_SECTION);
+    window
+}
+
+fn build_sidebar() -> gtk::ListBox {
+    let sidebar = gtk::ListBox::builder()
+        .selection_mode(gtk::SelectionMode::Single)
+        .css_classes(["navigation-sidebar"])
+        .build();
+
+    for section in Section::ALL {
+        let row = gtk::Box::builder()
+            .spacing(10)
+            .margin_top(6)
+            .margin_bottom(6)
+            .margin_start(8)
+            .margin_end(8)
+            .tooltip_text(format!("{} ({})", section.title(), shortcut_hint(section)))
+            .build();
+        row.append(&gtk::Image::from_icon_name(first_available(
+            section.icon_candidates(),
+        )));
+        row.append(
+            &gtk::Label::builder()
+                .label(section.title())
+                .xalign(0.0)
+                .build(),
+        );
+        sidebar.append(&row);
+    }
+    sidebar
+}
+
+/// "Ctrl+2" for display in tooltips.
+fn shortcut_hint(section: Section) -> String {
+    format!("Ctrl+{}", section.index() + 1)
+}
+
+fn section_of_row(row: &gtk::ListBoxRow) -> Option<Section> {
+    Section::ALL
+        .get(usize::try_from(row.index()).ok()?)
+        .copied()
+}
+
+fn select_section(sidebar: &gtk::ListBox, section: Section) {
+    let index = i32::try_from(section.index()).unwrap_or(0);
+    sidebar.select_row(sidebar.row_at_index(index).as_ref());
+}
+
+fn register_actions(
+    app: &gtk::Application,
+    window: &gtk::ApplicationWindow,
+    sidebar: &gtk::ListBox,
+    enter_section: &Rc<dyn Fn(Section)>,
+) {
+    let goto = gio::ActionEntry::<gtk::ApplicationWindow>::builder("goto")
+        .parameter_type(Some(glib::VariantTy::STRING))
+        .activate({
+            let sidebar = sidebar.clone();
+            move |_, _, parameter| {
+                if let Some(section) = parameter
+                    .and_then(|value| value.str())
+                    .and_then(Section::from_id)
+                {
+                    select_section(&sidebar, section);
+                }
+            }
+        })
+        .build();
+
+    let refresh = gio::ActionEntry::<gtk::ApplicationWindow>::builder("refresh")
+        .activate({
+            let sidebar = sidebar.clone();
+            let enter_section = Rc::clone(enter_section);
+            move |_, _, _| {
+                if let Some(section) = sidebar.selected_row().as_ref().and_then(section_of_row) {
+                    enter_section(section);
+                }
+            }
+        })
+        .build();
+
+    window.add_action_entries([goto, refresh]);
+
+    for section in Section::ALL {
+        app.set_accels_for_action(
+            &format!("win.goto('{}')", section.id()),
+            &[section.accelerator().as_str()],
+        );
+    }
+    app.set_accels_for_action("win.refresh", &["F5", "<Control>r"]);
+}

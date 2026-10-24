@@ -1,17 +1,16 @@
-use gtk4::prelude::*;
 use std::process::ExitCode;
 
 use devledger_application::AppServices;
-use gtk4::{Application, ApplicationWindow, Label, gio};
+use gtk4::prelude::*;
+use gtk4::{Application, gio};
 use tokio::runtime::Handle;
 
 use crate::bridge::BackgroundRunner;
+use crate::window;
 
 /// Reverse-DNS application identifier. Replace with an identifier under a
 /// domain the project controls before the first public release.
 pub const APPLICATION_ID: &str = "org.devledger.DevLedger";
-
-const DEFAULT_WINDOW_SIZE: (i32, i32) = (1280, 800);
 
 /// Builds the GTK application and runs its main loop until the user quits.
 #[must_use]
@@ -37,25 +36,11 @@ fn register_actions(app: &Application) {
     app.set_accels_for_action("app.quit", &["<Control>q"]);
 }
 
-fn present_main_window(app: &Application, _runner: &BackgroundRunner, _services: &AppServices) {
-    if let Some(window) = app.active_window() {
-        window.present();
+fn present_main_window(app: &Application, runner: &BackgroundRunner, services: &AppServices) {
+    // A second activation (for example launching the app again) raises the window.
+    if let Some(existing) = app.active_window() {
+        existing.present();
         return;
     }
-
-    let placeholder = Label::builder()
-        .label("DevLedger")
-        .css_classes(["title-1"])
-        .hexpand(true)
-        .vexpand(true)
-        .build();
-
-    ApplicationWindow::builder()
-        .application(app)
-        .title("DevLedger")
-        .default_width(DEFAULT_WINDOW_SIZE.0)
-        .default_height(DEFAULT_WINDOW_SIZE.1)
-        .child(&placeholder)
-        .build()
-        .present();
+    window::build(app, runner, services).present();
 }

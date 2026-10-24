@@ -1,0 +1,50 @@
+//! The content views behind each navigation section.
+
+mod placeholder;
+mod projects;
+mod repositories;
+
+pub use placeholder::placeholder;
+pub use projects::ProjectsView;
+pub use repositories::RepositoriesView;
+
+use devledger_domain::repositories::{Provider, Repository};
+use gtk4 as gtk;
+use gtk4::prelude::*;
+
+/// Human-readable provider name.
+fn provider_label(provider: Provider) -> &'static str {
+    match provider {
+        Provider::GitHub => "GitHub",
+    }
+}
+
+/// "Local only" or "GitHub · owner", for list subtitles.
+fn remote_summary(repository: &Repository) -> String {
+    match &repository.remote {
+        None => "Local only".to_owned(),
+        Some(remote) => format!("{} · {}", provider_label(remote.provider), remote.owner),
+    }
+}
+
+/// The window containing `widget`, for parenting dialogs.
+fn parent_window(widget: &impl IsA<gtk::Widget>) -> Option<gtk::Window> {
+    widget.root().and_downcast::<gtk::Window>()
+}
+
+/// A section heading label.
+fn heading(text: &str) -> gtk::Label {
+    gtk::Label::builder()
+        .label(text)
+        .xalign(0.0)
+        .hexpand(true)
+        .css_classes(["heading"])
+        .build()
+}
+
+/// Removes every child of `list`.
+fn clear_list(list: &gtk::ListBox) {
+    while let Some(child) = list.first_child() {
+        list.remove(&child);
+    }
+}
