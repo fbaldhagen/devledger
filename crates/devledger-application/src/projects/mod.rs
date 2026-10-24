@@ -2,4 +2,4 @@
 
 mod service;
 
-pub use service::ProjectService;
+pub use service::{LinkedRepository, ProjectService};

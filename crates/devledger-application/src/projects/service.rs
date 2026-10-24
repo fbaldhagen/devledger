@@ -1,10 +1,17 @@
 use std::sync::Arc;
 
 use devledger_domain::projects::{Project, ProjectId, ProjectName, ProjectRepositoryLink};
-use devledger_domain::repositories::RepositoryId;
+use devledger_domain::repositories::{Repository, RepositoryId};
 
 use crate::error::{ApplicationError, ApplicationResult};
 use crate::ports::{ArchiveFilter, Clock, ProjectLinkStore, ProjectStore, RepositoryStore};
+
+/// A repository together with the link that attaches it to a project.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LinkedRepository {
+    pub link: ProjectRepositoryLink,
+    pub repository: Repository,
+}
 
 /// Use cases for creating, organising and archiving projects.
 #[derive(Clone)]
@@ -60,6 +67,22 @@ impl ProjectService {
     pub fn rename_project(&self, id: ProjectId, name: &str) -> ApplicationResult<Project> {
         let name = ProjectName::new(name)?;
         self.edit(id, |project, now| project.rename(name, now))
+    }
+
+    /// Renames a project and replaces its description in one write.
+    ///
+    /// The name is validated before anything is changed.
+    pub fn update_project(
+        &self,
+        id: ProjectId,
+        name: &str,
+        description: &str,
+    ) -> ApplicationResult<Project> {
+        let name = ProjectName::new(name)?;
+        self.edit(id, |project, now| {
+            project.rename(name, now);
+            project.set_description(description.trim(), now);
+        })
     }
 
     pub fn describe_project(&self, id: ProjectId, description: &str) -> ApplicationResult<Project> {
@@ -154,6 +177,26 @@ impl ProjectService {
         Ok(self.links.list_links_for_project(project)?)
     }
 
+    /// The project's repositories in display order, with their link details.
+    pub fn project_repositories(
+        &self,
+        project: ProjectId,
+    ) -> ApplicationResult<Vec<LinkedRepository>> {
+        self.links
+            .list_links_for_project(project)?
+            .into_iter()
+            .map(|link| {
+                let repository = self
+                    .repositories
+                    .get_repository(link.repository_id)?
+                    .ok_or(ApplicationError::NotFound {
+                        entity: "repository",
+                    })?;
+                Ok(LinkedRepository { link, repository })
+            })
+            .collect()
+    }
+
     fn edit(
         &self,
         id: ProjectId,
@@ -215,6 +258,43 @@ mod tests {
         assert_eq!(stored.name.as_str(), "B");
         assert_eq!(stored.description, "d");
         assert!(stored.updated_at > p.updated_at);
+    }
+
+    #[test]
+    fn update_changes_name_and_description_together_or_not_at_all() {
+        let f = fixture();
+        let p = f.projects.create_project("Old", "old").unwrap();
+
+        let updated = f.projects.update_project(p.id, " New ", " fresh ").unwrap();
+        assert_eq!(
+            (updated.name.as_str(), updated.description.as_str()),
+            ("New", "fresh")
+        );
+
+        let invalid = f.projects.update_project(p.id, "  ", "ignored");
+        assert!(matches!(invalid, Err(ApplicationError::InvalidName(_))));
+        let stored = f.projects.get_project(p.id).unwrap();
+        assert_eq!(
+            (stored.name.as_str(), stored.description.as_str()),
+            ("New", "fresh")
+        );
+    }
+
+    #[test]
+    fn project_repositories_joins_links_with_repositories_in_order() {
+        let f = fixture();
+        let project = f.projects.create_project("P", "").unwrap();
+        let a = f.repositories.create_local_repository("a", "").unwrap();
+        let b = f.repositories.create_local_repository("b", "").unwrap();
+        f.projects
+            .link_repository(project.id, b.id, Some("backend"))
+            .unwrap();
+        f.projects.link_repository(project.id, a.id, None).unwrap();
+
+        let linked = f.projects.project_repositories(project.id).unwrap();
+        let names: Vec<_> = linked.iter().map(|l| l.repository.name.as_str()).collect();
+        assert_eq!(names, ["b", "a"]);
+        assert_eq!(linked[0].link.role.as_deref(), Some("backend"));
     }
 
     #[test]
