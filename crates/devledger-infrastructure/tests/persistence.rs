@@ -463,3 +463,206 @@ fn services_work_end_to_end_against_sqlite() {
         None
     );
 }
+
+// ---------- discovery settings and registration (schema v2) ----------
+
+use devledger_application::ports::DiscoverySettingsStore;
+use devledger_domain::discovery::{DiscoveryExclusion, DiscoveryRoot};
+
+#[test]
+fn discovery_settings_round_trip_in_path_order_and_survive_reopening() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("devledger.db");
+    let odd = PathBuf::from(OsString::from_vec(b"/src/bad\xffname".to_vec()));
+    {
+        let store = SqliteStore::open(&path).unwrap();
+        store
+            .add_root(&DiscoveryRoot::new(Path::new("/work/b"), ts(2)).unwrap())
+            .unwrap();
+        store
+            .add_root(&DiscoveryRoot::new(Path::new("/work/a"), ts(1)).unwrap())
+            .unwrap();
+        store
+            .add_root(&DiscoveryRoot::new(&odd, ts(3)).unwrap())
+            .unwrap();
+        store
+            .add_exclusion(&DiscoveryExclusion::new(Path::new("/work/a/vendor"), ts(4)).unwrap())
+            .unwrap();
+    }
+
+    let store = SqliteStore::open(&path).unwrap();
+    let roots: Vec<_> = store
+        .list_roots()
+        .unwrap()
+        .into_iter()
+        .map(|r| r.path)
+        .collect();
+    // Ordered bytewise: "/src/..." sorts before "/work/...".
+    assert_eq!(
+        roots,
+        vec![odd, PathBuf::from("/work/a"), PathBuf::from("/work/b")]
+    );
+    assert_eq!(
+        store.list_exclusions().unwrap()[0].path,
+        Path::new("/work/a/vendor")
+    );
+}
+
+#[test]
+fn discovery_settings_reject_duplicates_and_report_missing_entries() {
+    let store = store();
+    let root = DiscoveryRoot::new(Path::new("/work"), ts(1)).unwrap();
+    store.add_root(&root).unwrap();
+
+    assert!(matches!(
+        store.add_root(&root).unwrap_err(),
+        StoreError::Conflict { .. }
+    ));
+    store.remove_root(Path::new("/work")).unwrap();
+    assert!(matches!(
+        store.remove_root(Path::new("/work")).unwrap_err(),
+        StoreError::NotFound {
+            entity: "discovery root"
+        }
+    ));
+    assert!(matches!(
+        store.remove_exclusion(Path::new("/nope")).unwrap_err(),
+        StoreError::NotFound {
+            entity: "exclusion"
+        }
+    ));
+}
+
+#[test]
+fn repositories_are_found_by_remote_ignoring_case() {
+    let store = store();
+    let repo = github_repo("MyApp", "R_7");
+    store.insert_repository(&repo).unwrap();
+    store.insert_repository(&repository("MyApp")).unwrap(); // local-only twin
+
+    let found = store
+        .find_repository_by_remote(Provider::GitHub, "OCTO", "myapp")
+        .unwrap();
+    assert_eq!(found.map(|r| r.id), Some(repo.id));
+    assert_eq!(
+        store
+            .find_repository_by_remote(Provider::GitHub, "octo", "other")
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        store
+            .find_repository_by_remote(Provider::GitHub, "someone", "MyApp")
+            .unwrap(),
+        None
+    );
+}
+
+#[test]
+fn touching_checkouts_updates_only_the_given_ones() {
+    let store = store();
+    let (a, b) = (checkout("/work/a"), checkout("/work/b"));
+    store.insert_checkout(&a).unwrap();
+    store.insert_checkout(&b).unwrap();
+
+    store.touch_checkouts(&[a.id], ts(9_000)).unwrap();
+    store.touch_checkouts(&[], ts(1)).unwrap();
+
+    assert_eq!(
+        store
+            .get_checkout(a.id)
+            .unwrap()
+            .unwrap()
+            .last_discovered_at,
+        ts(9_000)
+    );
+    assert_eq!(
+        store
+            .get_checkout(b.id)
+            .unwrap()
+            .unwrap()
+            .last_discovered_at,
+        ts(100)
+    );
+}
+
+#[test]
+fn registering_a_checkout_with_a_new_repository_is_atomic() {
+    let store = store();
+    let first = repository("first");
+    let mut c1 = checkout("/work/same");
+    c1.repository_id = Some(first.id);
+    store.register_checkout(Some(&first), &c1).unwrap();
+    assert!(store.get_repository(first.id).unwrap().is_some());
+
+    // Same path again: the new repository must not survive the failed write.
+    let second = repository("second");
+    let mut c2 = checkout("/work/same");
+    c2.repository_id = Some(second.id);
+    let error = store.register_checkout(Some(&second), &c2).unwrap_err();
+
+    assert!(matches!(error, StoreError::Conflict { .. }));
+    assert_eq!(
+        store.get_repository(second.id).unwrap(),
+        None,
+        "rolled back"
+    );
+    assert_eq!(store.list_repositories().unwrap().len(), 1);
+}
+
+#[test]
+fn registering_a_checkout_for_an_existing_repository_adds_no_repository() {
+    let store = store();
+    let repo = repository("shared");
+    store.insert_repository(&repo).unwrap();
+    let mut c = checkout("/work/second-clone");
+    c.repository_id = Some(repo.id);
+
+    store.register_checkout(None, &c).unwrap();
+
+    assert_eq!(store.list_repositories().unwrap().len(), 1);
+    assert_eq!(
+        store.list_checkouts_for_repository(repo.id).unwrap().len(),
+        1
+    );
+}
+
+#[test]
+fn a_version_one_database_with_data_upgrades_in_place() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("old.db");
+    let project_id = project("Pre-existing").id;
+    {
+        // Build a database exactly as the first release left it.
+        let connection = rusqlite::Connection::open(&path).unwrap();
+        connection
+            .execute_batch(include_str!(
+                "../src/persistence/migrations/0001_initial.sql"
+            ))
+            .unwrap();
+        connection
+            .execute(
+                "INSERT INTO projects (id, name, created_at, updated_at) VALUES (?1, 'Old', 1, 1)",
+                [project_id.to_string()],
+            )
+            .unwrap();
+        connection.pragma_update(None, "user_version", 1).unwrap();
+    }
+
+    let store = SqliteStore::open(&path).unwrap();
+
+    assert_eq!(store.schema_version().unwrap(), SCHEMA_VERSION);
+    assert_eq!(
+        store
+            .get_project(project_id)
+            .unwrap()
+            .unwrap()
+            .name
+            .as_str(),
+        "Old"
+    );
+    assert!(
+        store.list_roots().unwrap().is_empty(),
+        "the new tables exist"
+    );
+}
