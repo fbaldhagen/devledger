@@ -1,8 +1,9 @@
 use std::path::Path;
 
 use devledger_application::ports::{CheckoutStore, StoreResult};
-use devledger_domain::repositories::{LocalCheckout, LocalCheckoutId, RepositoryId};
-use rusqlite::{OptionalExtension as _, Row, params};
+use devledger_domain::common::Timestamp;
+use devledger_domain::repositories::{LocalCheckout, LocalCheckoutId, Repository, RepositoryId};
+use rusqlite::{Connection, OptionalExtension as _, Row, params};
 
 use super::codec::{
     collect_rows, id_text, opt_id_text, path_bytes, read_id, read_opt_id, read_path, read_timestamp,
@@ -21,21 +22,22 @@ fn checkout_from_row(row: &Row<'_>) -> rusqlite::Result<LocalCheckout> {
     })
 }
 
+fn insert(conn: &Connection, checkout: &LocalCheckout) -> rusqlite::Result<usize> {
+    conn.execute(
+        &format!("INSERT INTO local_checkouts ({COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5)"),
+        params![
+            id_text(checkout.id),
+            opt_id_text(checkout.repository_id),
+            path_bytes(&checkout.path),
+            checkout.display_name,
+            checkout.last_discovered_at.unix_millis(),
+        ],
+    )
+}
+
 impl CheckoutStore for SqliteStore {
     fn insert_checkout(&self, checkout: &LocalCheckout) -> StoreResult<()> {
-        self.with_connection(|conn| {
-            conn.execute(
-                &format!("INSERT INTO local_checkouts ({COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5)"),
-                params![
-                    id_text(checkout.id),
-                    opt_id_text(checkout.repository_id),
-                    path_bytes(&checkout.path),
-                    checkout.display_name,
-                    checkout.last_discovered_at.unix_millis(),
-                ],
-            )
-            .map(|_| ())
-        })
+        self.with_connection(|conn| insert(conn, checkout).map(|_| ()))
     }
 
     fn update_checkout(&self, checkout: &LocalCheckout) -> StoreResult<()> {
@@ -100,5 +102,38 @@ impl CheckoutStore for SqliteStore {
             conn.execute("DELETE FROM local_checkouts WHERE id = ?1", [id_text(id)])
         })?;
         require_change(changed, "checkout")
+    }
+
+    fn touch_checkouts(&self, ids: &[LocalCheckoutId], at: Timestamp) -> StoreResult<()> {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        self.with_connection(|conn| {
+            let tx = conn.transaction()?;
+            {
+                let mut update =
+                    tx.prepare("UPDATE local_checkouts SET last_discovered_at = ?1 WHERE id = ?2")?;
+                for id in ids {
+                    update.execute(params![at.unix_millis(), id_text(*id)])?;
+                }
+            }
+            tx.commit()
+        })
+    }
+
+    fn register_checkout(
+        &self,
+        new_repository: Option<&Repository>,
+        checkout: &LocalCheckout,
+    ) -> StoreResult<()> {
+        self.with_connection(|conn| {
+            // Dropping the transaction on error rolls both inserts back.
+            let tx = conn.transaction()?;
+            if let Some(repository) = new_repository {
+                super::repositories::insert(&tx, repository)?;
+            }
+            insert(&tx, checkout)?;
+            tx.commit()
+        })
     }
 }

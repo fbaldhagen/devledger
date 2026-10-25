@@ -9,10 +9,16 @@ struct Migration {
 
 /// Ordered, append-only list of schema migrations. Never edit a released
 /// migration; add a new one instead.
-const MIGRATIONS: &[Migration] = &[Migration {
-    version: 1,
-    sql: include_str!("migrations/0001_initial.sql"),
-}];
+const MIGRATIONS: &[Migration] = &[
+    Migration {
+        version: 1,
+        sql: include_str!("migrations/0001_initial.sql"),
+    },
+    Migration {
+        version: 2,
+        sql: include_str!("migrations/0002_discovery.sql"),
+    },
+];
 
 /// Schema version produced by the newest migration.
 pub const SCHEMA_VERSION: u32 = MIGRATIONS[MIGRATIONS.len() - 1].version;
@@ -38,4 +44,43 @@ pub(crate) fn migrate(connection: &mut Connection) -> Result<(), PersistenceErro
         tx.commit()?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn versions_are_contiguous_from_one() {
+        for (index, migration) in MIGRATIONS.iter().enumerate() {
+            assert_eq!(
+                migration.version as usize,
+                index + 1,
+                "migrations must not skip or reorder"
+            );
+        }
+        assert_eq!(SCHEMA_VERSION as usize, MIGRATIONS.len());
+    }
+
+    #[test]
+    fn every_migration_file_is_registered() {
+        let directory =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/persistence/migrations");
+        let files = std::fs::read_dir(directory)
+            .unwrap()
+            .filter(|entry| {
+                entry
+                    .as_ref()
+                    .unwrap()
+                    .path()
+                    .extension()
+                    .is_some_and(|ext| ext == "sql")
+            })
+            .count();
+        assert_eq!(
+            files,
+            MIGRATIONS.len(),
+            "a .sql file exists that is not in MIGRATIONS"
+        );
+    }
 }

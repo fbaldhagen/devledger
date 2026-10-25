@@ -7,6 +7,7 @@
 
 mod checkouts;
 mod codec;
+mod discovery;
 mod error;
 mod links;
 mod migrations;

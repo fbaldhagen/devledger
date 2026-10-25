@@ -4,7 +4,7 @@ use devledger_domain::repositories::{
     Provider, RemoteRepository, Repository, RepositoryId, RepositoryName, Visibility,
 };
 use rusqlite::types::Type;
-use rusqlite::{OptionalExtension as _, Row, params};
+use rusqlite::{Connection, OptionalExtension as _, Row, params};
 
 use super::codec::{
     collect_rows, conversion_failure, id_text, read_id, read_opt_parsed, read_opt_timestamp,
@@ -50,34 +50,36 @@ fn repository_from_row(row: &Row<'_>) -> rusqlite::Result<Repository> {
     })
 }
 
+/// Inserts a repository; shared with transactional callers.
+pub(super) fn insert(conn: &Connection, repository: &Repository) -> rusqlite::Result<usize> {
+    let remote = repository.remote.as_ref();
+    conn.execute(
+        &format!(
+            "INSERT INTO repositories ({COLUMNS}) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)"
+        ),
+        params![
+            id_text(repository.id),
+            repository.name.as_str(),
+            repository.description,
+            remote.map(|r| r.provider.as_str()),
+            remote.and_then(|r| r.remote_id.as_deref()),
+            remote.map(|r| r.owner.as_str()),
+            remote.and_then(|r| r.url.as_deref()),
+            remote.and_then(|r| r.visibility).map(Visibility::as_str),
+            remote.and_then(|r| r.default_branch.as_deref()),
+            remote
+                .and_then(|r| r.last_synced_at)
+                .map(Timestamp::unix_millis),
+            repository.created_at.unix_millis(),
+            repository.updated_at.unix_millis(),
+        ],
+    )
+}
+
 impl RepositoryStore for SqliteStore {
     fn insert_repository(&self, repository: &Repository) -> StoreResult<()> {
-        self.with_connection(|conn| {
-            let remote = repository.remote.as_ref();
-            conn.execute(
-                &format!(
-                    "INSERT INTO repositories ({COLUMNS}) \
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)"
-                ),
-                params![
-                    id_text(repository.id),
-                    repository.name.as_str(),
-                    repository.description,
-                    remote.map(|r| r.provider.as_str()),
-                    remote.and_then(|r| r.remote_id.as_deref()),
-                    remote.map(|r| r.owner.as_str()),
-                    remote.and_then(|r| r.url.as_deref()),
-                    remote.and_then(|r| r.visibility).map(Visibility::as_str),
-                    remote.and_then(|r| r.default_branch.as_deref()),
-                    remote
-                        .and_then(|r| r.last_synced_at)
-                        .map(Timestamp::unix_millis),
-                    repository.created_at.unix_millis(),
-                    repository.updated_at.unix_millis(),
-                ],
-            )
-            .map(|_| ())
-        })
+        self.with_connection(|conn| insert(conn, repository).map(|_| ()))
     }
 
     fn update_repository(&self, repository: &Repository) -> StoreResult<()> {
@@ -124,6 +126,26 @@ impl RepositoryStore for SqliteStore {
                 "SELECT {COLUMNS} FROM repositories ORDER BY name COLLATE NOCASE, id"
             ))?;
             collect_rows(&mut statement, [], repository_from_row)
+        })
+    }
+
+    fn find_repository_by_remote(
+        &self,
+        provider: Provider,
+        owner: &str,
+        name: &str,
+    ) -> StoreResult<Option<Repository>> {
+        self.with_connection(|conn| {
+            conn.query_row(
+                &format!(
+                    "SELECT {COLUMNS} FROM repositories \
+                     WHERE provider = ?1 AND lower(owner) = lower(?2) AND lower(name) = lower(?3) \
+                     ORDER BY created_at, id LIMIT 1"
+                ),
+                params![provider.as_str(), owner, name],
+                repository_from_row,
+            )
+            .optional()
         })
     }
 
