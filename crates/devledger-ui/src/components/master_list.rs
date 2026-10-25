@@ -38,6 +38,7 @@ pub struct MasterListConfig<T> {
 pub struct MasterList<T: 'static> {
     root: gtk::Box,
     toolbar: gtk::Box,
+    secondary: gtk::Box,
     store: gio::ListStore,
     filtered: gtk::FilterListModel,
     selection: gtk::SingleSelection,
@@ -117,12 +118,20 @@ impl<T: 'static> MasterList<T> {
             .spacing(6)
             .build();
         root.set_margin_top(8);
+        let secondary = gtk::Box::builder()
+            .spacing(6)
+            .margin_start(8)
+            .margin_end(8)
+            .visible(false)
+            .build();
         root.append(&toolbar);
+        root.append(&secondary);
         root.append(state.widget());
 
         let this = Rc::new(Self {
             root,
             toolbar,
+            secondary,
             store,
             filtered,
             selection,
@@ -148,6 +157,12 @@ impl<T: 'static> MasterList<T> {
     #[must_use]
     pub fn widget(&self) -> &gtk::Box {
         &self.root
+    }
+
+    /// Adds a button to an optional second row below the search box.
+    pub fn add_secondary(&self, widget: &impl IsA<gtk::Widget>) {
+        self.secondary.append(widget);
+        self.secondary.set_visible(true);
     }
 
     /// Sets the action behind the error page's "Try Again" button.

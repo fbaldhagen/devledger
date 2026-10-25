@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use devledger_application::ApplicationResult;
+use devledger_application::status::{CheckoutObservation, CheckoutStatus};
 use devledger_domain::repositories::{LocalCheckout, LocalCheckoutId, Repository, RepositoryId};
 use gtk4 as gtk;
 use gtk4::gio;
@@ -14,6 +15,9 @@ use crate::components::{
 };
 use crate::context::UiContext;
 use crate::errors::user_message;
+use crate::format;
+use crate::scan::{ScanController, ScanOutcome, ScanState, summary_line};
+use crate::status_text::{problem_message, summarise};
 
 const NO_SELECTION: &str = "none";
 const DETAIL: &str = "detail";
@@ -32,24 +36,29 @@ pub struct RepositoriesView {
 
 struct Inner {
     ctx: UiContext,
+    scan: ScanController,
     anchor: gtk::Paned,
     list: Rc<MasterList<Repository>>,
     pane: DetailPane,
+    scan_button: gtk::Button,
+    was_scanning: Cell<bool>,
     selected: Cell<Option<RepositoryId>>,
     current: RefCell<Option<RepositoryDetail>>,
+    status_blocks: RefCell<Vec<(LocalCheckoutId, StatusBlock)>>,
     list_generation: Cell<u64>,
     detail_generation: Cell<u64>,
+    status_generation: Cell<u64>,
 }
 
 impl RepositoriesView {
-    pub fn new(ctx: &UiContext) -> Self {
+    pub fn new(ctx: &UiContext, scan: &ScanController) -> Self {
         let list = MasterList::new(MasterListConfig {
             row: repository_row,
             search_text: repository_search_text,
             search_placeholder: "Search repositories",
             empty_icon: "drive-harddisk-symbolic",
             empty_title: "No repositories yet",
-            empty_description: "Add a repository to start tracking its local checkouts.",
+            empty_description: "Use Add Folder to register a repository, or Scan to find the ones in your configured folders.",
         });
         let pane = DetailPane::new();
 
@@ -65,13 +74,18 @@ impl RepositoriesView {
 
         let inner = Rc::new(Inner {
             ctx: ctx.clone(),
+            scan: scan.clone(),
             anchor: paned.clone(),
             list,
             pane,
+            scan_button: gtk::Button::with_label("Scan"),
+            was_scanning: Cell::new(false),
             selected: Cell::new(None),
             current: RefCell::new(None),
+            status_blocks: RefCell::new(Vec::new()),
             list_generation: Cell::new(0),
             detail_generation: Cell::new(0),
+            status_generation: Cell::new(0),
         });
         Inner::wire(&inner);
         Self { paned, inner }
@@ -116,20 +130,74 @@ impl Inner {
 
         let new_button = gtk::Button::builder()
             .icon_name("list-add-symbolic")
-            .tooltip_text("New repository")
-            .css_classes(["suggested-action"])
+            .tooltip_text("New empty repository record")
             .build();
-        new_button.update_property(&[gtk::accessible::Property::Label("New repository")]);
+        new_button.update_property(&[gtk::accessible::Property::Label("New repository record")]);
         new_button.connect_clicked({
             let this = Rc::clone(this);
             move |_| this.new_repository()
         });
         this.list.toolbar().append(&new_button);
 
+        let add_folder = gtk::Button::builder()
+            .label("Add Folder…")
+            .tooltip_text("Register an existing Git repository")
+            .build();
+        add_folder.connect_clicked({
+            let this = Rc::clone(this);
+            move |_| this.choose_repository_folder()
+        });
+        this.scan_button
+            .set_tooltip_text(Some("Search your configured folders for repositories"));
+        this.scan_button.connect_clicked({
+            let scan = this.scan.clone();
+            move |_| {
+                if scan.is_running() {
+                    scan.cancel();
+                } else {
+                    scan.start();
+                }
+            }
+        });
+        this.list.add_secondary(&add_folder);
+        this.list.add_secondary(&this.scan_button);
+        this.scan.subscribe({
+            let this = Rc::clone(this);
+            move |state| this.on_scan_state(state)
+        });
+
         this.pane.add_checkout_button.connect_clicked({
             let this = Rc::clone(this);
             move |_| this.choose_checkout_folder()
         });
+        this.pane.refresh_button.connect_clicked({
+            let this = Rc::clone(this);
+            move |_| this.refresh_status()
+        });
+    }
+
+    // ---------- scanning ----------
+
+    fn on_scan_state(self: &Rc<Self>, state: &ScanState) {
+        let running = matches!(state, ScanState::Running);
+        self.scan_button
+            .set_label(if running { "Cancel Scan" } else { "Scan" });
+
+        if let ScanState::Finished(outcome) = state {
+            if self.was_scanning.get() {
+                // Only announce results where the user is looking.
+                if self.anchor.is_mapped() {
+                    match outcome {
+                        ScanOutcome::Done(report) => {
+                            self.ctx.banner().show_info(&summary_line(report));
+                        }
+                        ScanOutcome::Failed(message) => self.ctx.banner().show_error(message),
+                    }
+                }
+                self.reload();
+            }
+        }
+        self.was_scanning.set(running);
     }
 
     // ---------- loading ----------
@@ -174,7 +242,9 @@ impl Inner {
     fn clear_selection(&self) {
         self.selected.set(None);
         self.current.borrow_mut().take();
+        self.status_blocks.borrow_mut().clear();
         self.detail_generation.set(self.detail_generation.get() + 1);
+        self.status_generation.set(self.status_generation.get() + 1);
         self.pane.root.set_visible_child_name(NO_SELECTION);
     }
 
@@ -217,41 +287,111 @@ impl Inner {
         pane.remote.set_text(&remote_details(repository));
 
         clear_list(&pane.checkouts);
+        let mut blocks = Vec::new();
         for checkout in &detail.checkouts {
+            let block = StatusBlock::new();
             pane.checkouts
-                .append(&self.checkout_row(repository.id, checkout));
+                .append(&self.checkout_row(repository.id, checkout, &block));
+            blocks.push((checkout.id, block));
         }
+        *self.status_blocks.borrow_mut() = blocks;
+
         let has_checkouts = !detail.checkouts.is_empty();
         pane.checkouts_frame.set_visible(has_checkouts);
         pane.no_checkouts.set_visible(!has_checkouts);
+        pane.refresh_button.set_visible(has_checkouts);
 
         *self.current.borrow_mut() = Some(detail);
         pane.root.set_visible_child_name(DETAIL);
+        self.refresh_status();
+    }
+
+    /// Reads live Git state for every checkout of the selected repository.
+    fn refresh_status(self: &Rc<Self>) {
+        let Some(checkouts) = self
+            .current
+            .borrow()
+            .as_ref()
+            .map(|detail| detail.checkouts.clone())
+        else {
+            return;
+        };
+        if checkouts.is_empty() {
+            return;
+        }
+        let generation = self.status_generation.get() + 1;
+        self.status_generation.set(generation);
+        for (_, block) in self.status_blocks.borrow().iter() {
+            block.show_checking();
+        }
+        self.pane.refresh_button.set_sensitive(false);
+
+        let this = Rc::clone(self);
+        self.ctx.run(
+            move |services| async move { services.status.observe(&checkouts).await },
+            move |statuses| {
+                if this.status_generation.get() != generation {
+                    return; // the selection changed or a newer refresh started
+                }
+                this.pane.refresh_button.set_sensitive(true);
+                this.apply_statuses(&statuses);
+            },
+        );
+    }
+
+    fn apply_statuses(&self, statuses: &[CheckoutStatus]) {
+        let blocks = self.status_blocks.borrow();
+        for status in statuses {
+            if let Some((_, block)) = blocks.iter().find(|(id, _)| *id == status.checkout_id) {
+                block.apply(status);
+            }
+        }
     }
 
     fn checkout_row(
         self: &Rc<Self>,
         repository: RepositoryId,
         checkout: &LocalCheckout,
+        block: &StatusBlock,
     ) -> gtk::Box {
         let path_text = checkout.path.to_string_lossy().into_owned();
         let path = gtk::Label::builder()
             .label(&path_text)
             .tooltip_text(&path_text)
             .xalign(0.0)
+            .hexpand(true)
             .ellipsize(gtk::pango::EllipsizeMode::Middle)
             .css_classes(["monospace"])
             .build();
 
-        let text = gtk::Box::builder()
-            .orientation(gtk::Orientation::Vertical)
-            .spacing(2)
-            .hexpand(true)
+        let remove = gtk::Button::builder()
+            .label("Remove")
             .valign(gtk::Align::Center)
             .build();
-        text.append(&path);
+        remove.update_property(&[gtk::accessible::Property::Label(&format!(
+            "Remove checkout {path_text}"
+        ))]);
+        remove.connect_clicked({
+            let this = Rc::clone(self);
+            let id = checkout.id;
+            move |_| this.confirm_remove(repository, id, &path_text)
+        });
+
+        let header = gtk::Box::builder().spacing(8).build();
+        header.append(&path);
+        header.append(&remove);
+
+        let row = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(4)
+            .margin_top(8)
+            .margin_bottom(8)
+            .margin_start(10)
+            .margin_end(10)
+            .build();
+        row.append(&header);
         if let Some(name) = &checkout.display_name {
-            text.append(
+            row.append(
                 &gtk::Label::builder()
                     .label(name)
                     .xalign(0.0)
@@ -259,26 +399,7 @@ impl Inner {
                     .build(),
             );
         }
-
-        let remove = gtk::Button::builder()
-            .label("Remove")
-            .valign(gtk::Align::Center)
-            .build();
-        remove.connect_clicked({
-            let this = Rc::clone(self);
-            let id = checkout.id;
-            move |_| this.confirm_remove(repository, id, &path_text)
-        });
-
-        let row = gtk::Box::builder()
-            .spacing(8)
-            .margin_top(6)
-            .margin_bottom(6)
-            .margin_start(10)
-            .margin_end(10)
-            .build();
-        row.append(&text);
-        row.append(&remove);
+        row.append(&block.root);
         row
     }
 
@@ -286,7 +407,7 @@ impl Inner {
 
     fn new_repository(self: &Rc<Self>) {
         let spec = FormSpec {
-            title: "New Repository",
+            title: "New Repository Record",
             submit_label: "Create",
             fields: vec![
                 FieldSpec::single_line("Name", ""),
@@ -318,6 +439,53 @@ impl Inner {
         );
     }
 
+    /// Registers an existing Git repository chosen by the user.
+    fn choose_repository_folder(self: &Rc<Self>) {
+        let dialog = gtk::FileDialog::builder()
+            .title("Choose a Git repository folder")
+            .modal(true)
+            .build();
+        let this = Rc::clone(self);
+        dialog.select_folder(
+            parent_window(&self.anchor).as_ref(),
+            gio::Cancellable::NONE,
+            move |result| match result {
+                Ok(file) => match file.path() {
+                    Some(path) => this.register_folder(path),
+                    None => this
+                        .ctx
+                        .banner()
+                        .show_error("Choose a folder on this computer."),
+                },
+                Err(error) if error.matches(gtk::DialogError::Dismissed) => {}
+                Err(error) => {
+                    tracing::warn!(%error, "folder chooser failed");
+                    this.ctx
+                        .banner()
+                        .show_error("The folder chooser could not be opened.");
+                }
+            },
+        );
+    }
+
+    fn register_folder(self: &Rc<Self>, path: PathBuf) {
+        let this = Rc::clone(self);
+        self.ctx.run(
+            move |services| async move { services.discovery.register_manually(&path).await },
+            move |result| match result {
+                Ok(added) => {
+                    this.ctx
+                        .banner()
+                        .show_info(&format!("Added “{}”.", added.repository.name));
+                    this.selected.set(Some(added.repository.id));
+                    this.reload();
+                }
+                Err(error) => this.ctx.banner().show_error(&user_message(&error)),
+            },
+        );
+    }
+
+    /// Adds another checkout (for example a second clone) to the selected repository.
     fn choose_checkout_folder(self: &Rc<Self>) {
         let Some(repository) = self.selected.get() else {
             return;
@@ -404,7 +572,7 @@ impl Inner {
     }
 }
 
-/// Provider metadata as plain text; empty for local-only repositories.
+/// Provider metadata as plain text; a note for local-only repositories.
 fn remote_details(repository: &Repository) -> String {
     let Some(remote) = &repository.remote else {
         return "Local only. Not linked to a remote repository.".to_owned();
@@ -425,6 +593,96 @@ fn remote_details(repository: &Repository) -> String {
     lines.join("\n")
 }
 
+/// The live-status labels shown under one checkout.
+struct StatusBlock {
+    root: gtk::Box,
+    headline: gtk::Label,
+    upstream: gtk::Label,
+    changes: gtk::Label,
+    notes: gtk::Label,
+    checked: gtk::Label,
+}
+
+impl StatusBlock {
+    fn new() -> Self {
+        let label = |css: &[&str]| {
+            gtk::Label::builder()
+                .xalign(0.0)
+                .wrap(true)
+                .selectable(true)
+                .css_classes(css)
+                .build()
+        };
+        let block = Self {
+            root: gtk::Box::builder()
+                .orientation(gtk::Orientation::Vertical)
+                .spacing(2)
+                .build(),
+            headline: label(&[]),
+            upstream: label(&["dim-label"]),
+            changes: label(&[]),
+            notes: label(&["warning"]),
+            checked: label(&["dim-label", "caption"]),
+        };
+        for widget in [
+            &block.headline,
+            &block.upstream,
+            &block.changes,
+            &block.notes,
+            &block.checked,
+        ] {
+            block.root.append(widget);
+        }
+        block.show_checking();
+        block
+    }
+
+    fn show_checking(&self) {
+        self.headline.remove_css_class("error");
+        self.headline.set_text("Checking…");
+        self.headline.add_css_class("dim-label");
+        for label in [&self.upstream, &self.changes, &self.notes, &self.checked] {
+            label.set_visible(false);
+        }
+    }
+
+    fn apply(&self, status: &CheckoutStatus) {
+        self.headline.remove_css_class("dim-label");
+        self.headline.remove_css_class("error");
+        self.changes.remove_css_class("error");
+
+        match &status.observation {
+            CheckoutObservation::Snapshot(snapshot) => {
+                let summary = summarise(snapshot);
+                self.headline.set_text(&summary.headline);
+                self.upstream.set_text(&summary.upstream);
+                self.changes.set_text(&summary.changes);
+                if summary.needs_attention {
+                    self.changes.add_css_class("error");
+                }
+                self.notes.set_text(&summary.notes.join("\n"));
+                self.notes.set_visible(!summary.notes.is_empty());
+                self.upstream.set_visible(true);
+                self.changes.set_visible(true);
+            }
+            problem => {
+                self.headline
+                    .set_text(&problem_message(problem).unwrap_or_default());
+                self.headline.add_css_class("error");
+                for label in [&self.upstream, &self.changes, &self.notes] {
+                    label.set_visible(false);
+                }
+            }
+        }
+        // An absolute time never goes stale the way "2 minutes ago" would.
+        self.checked.set_text(&format!(
+            "Checked at {}",
+            format::time_of_day(status.observed_at)
+        ));
+        self.checked.set_visible(true);
+    }
+}
+
 /// Widgets of the right-hand detail pane.
 struct DetailPane {
     root: gtk::Stack,
@@ -432,6 +690,7 @@ struct DetailPane {
     description: gtk::Label,
     remote: gtk::Label,
     add_checkout_button: gtk::Button,
+    refresh_button: gtk::Button,
     checkouts: gtk::ListBox,
     checkouts_frame: gtk::Frame,
     no_checkouts: gtk::Label,
@@ -458,8 +717,13 @@ impl DetailPane {
             .build();
 
         let add_checkout_button = gtk::Button::with_label("Add Checkout…");
+        let refresh_button = gtk::Button::builder()
+            .label("Refresh Status")
+            .tooltip_text("Read the current state of each checkout from Git")
+            .build();
         let heading_row = gtk::Box::builder().spacing(8).build();
         heading_row.append(&heading("Local checkouts"));
+        heading_row.append(&refresh_button);
         heading_row.append(&add_checkout_button);
 
         let checkouts = gtk::ListBox::builder()
@@ -493,7 +757,7 @@ impl DetailPane {
             &status_page(
                 "drive-harddisk-symbolic",
                 "No repository selected",
-                "Select a repository to see its details and local checkouts.",
+                "Select a repository to see its details and the live state of its local checkouts.",
                 None,
             ),
             Some(NO_SELECTION),
@@ -510,6 +774,7 @@ impl DetailPane {
             description,
             remote,
             add_checkout_button,
+            refresh_button,
             checkouts,
             checkouts_frame,
             no_checkouts,

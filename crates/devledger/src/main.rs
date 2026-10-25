@@ -6,8 +6,10 @@ use std::sync::Arc;
 use devledger_application::AppServices;
 use devledger_application::discovery::{DiscoveryConfig, DiscoveryService};
 use devledger_application::ports::Clock;
+use devledger_application::preferences::PreferencesService;
 use devledger_application::projects::ProjectService;
 use devledger_application::repositories::RepositoryService;
+use devledger_application::status::StatusService;
 use devledger_infrastructure::clock::SystemClock;
 use devledger_infrastructure::discovery::FsScanner;
 use devledger_infrastructure::git::{GitCli, GitCliConfig};
@@ -18,6 +20,9 @@ use devledger_infrastructure::persistence::SqliteStore;
 /// Worker threads for Git, `SQLite` and HTTP work. Bounded on purpose; the GTK
 /// main thread must never be starved by background activity.
 const BACKGROUND_WORKER_THREADS: usize = 4;
+
+/// Repositories whose live status is read at the same time.
+const STATUS_CONCURRENCY: usize = 4;
 
 fn main() -> ExitCode {
     if let Err(error) = logging::init() {
@@ -66,18 +71,21 @@ fn main() -> ExitCode {
     }
 
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
+    let scanner = Arc::new(FsScanner::default());
     let services = AppServices {
         projects: ProjectService::new(store.clone(), store.clone(), store.clone(), clock.clone()),
         repositories: RepositoryService::new(store.clone(), store.clone(), clock.clone()),
         discovery: DiscoveryService::new(
             store.clone(),
-            Arc::new(FsScanner::default()),
-            git,
+            scanner.clone(),
+            git.clone(),
             store.clone(),
-            store,
-            clock,
+            store.clone(),
+            clock.clone(),
             DiscoveryConfig::default(),
         ),
+        status: StatusService::new(git, scanner, clock, STATUS_CONCURRENCY),
+        preferences: PreferencesService::new(store),
     };
 
     devledger_ui::run(runtime.handle().clone(), services)

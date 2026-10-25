@@ -9,7 +9,8 @@ use crate::bridge::BackgroundRunner;
 use crate::components::{Banner, first_available};
 use crate::context::UiContext;
 use crate::navigation::Section;
-use crate::views::{ProjectsView, RepositoriesView, placeholder};
+use crate::scan::ScanController;
+use crate::views::{ProjectsView, RepositoriesView, SettingsView, placeholder};
 
 const DEFAULT_WINDOW_SIZE: (i32, i32) = (1280, 800);
 const SIDEBAR_WIDTH: i32 = 210;
@@ -25,13 +26,16 @@ pub fn build(
     let ctx = UiContext::new(runner.clone(), services.clone(), banner.clone());
 
     let projects = ProjectsView::new(&ctx);
-    let repositories = RepositoriesView::new(&ctx);
+    let scan = ScanController::new(ctx.clone());
+    let repositories = RepositoriesView::new(&ctx, &scan);
+    let settings = SettingsView::new(&ctx, &scan);
 
     let pages = gtk::Stack::builder().hexpand(true).vexpand(true).build();
     for section in Section::ALL {
         let page: gtk::Widget = match section {
             Section::Projects => projects.widget().clone().upcast(),
             Section::Repositories => repositories.widget().clone().upcast(),
+            Section::Settings => settings.widget().clone().upcast(),
             other => placeholder(other),
         };
         pages.add_named(&page, Some(section.id()));
@@ -46,6 +50,7 @@ pub fn build(
             match section {
                 Section::Projects => projects.reload(),
                 Section::Repositories => repositories.reload(),
+                Section::Settings => settings.reload(),
                 _ => {}
             }
         }
@@ -91,6 +96,7 @@ pub fn build(
 
     register_actions(app, &window, &sidebar, &enter_section);
     select_section(&sidebar, START_SECTION);
+    scan_on_launch_if_enabled(&ctx, &scan);
     window
 }
 
@@ -181,4 +187,17 @@ fn register_actions(
         );
     }
     app.set_accels_for_action("win.refresh", &["F5", "<Control>r"]);
+}
+
+/// Starts a scan at launch only when the user has turned that on.
+fn scan_on_launch_if_enabled(ctx: &UiContext, scan: &ScanController) {
+    let scan = scan.clone();
+    ctx.call(
+        |services| services.preferences.load(),
+        move |result| match result {
+            Ok(preferences) if preferences.scan_on_launch => scan.start(),
+            Ok(_) => {}
+            Err(error) => tracing::warn!(%error, "could not read preferences"),
+        },
+    );
 }

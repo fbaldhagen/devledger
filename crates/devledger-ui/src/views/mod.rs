@@ -3,10 +3,12 @@
 mod placeholder;
 mod projects;
 mod repositories;
+mod settings;
 
 pub use placeholder::placeholder;
 pub use projects::ProjectsView;
 pub use repositories::RepositoriesView;
+pub use settings::SettingsView;
 
 use devledger_domain::repositories::{Provider, Repository};
 use gtk4 as gtk;
