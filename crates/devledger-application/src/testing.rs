@@ -17,8 +17,8 @@ use devledger_domain::repositories::{
 use crate::cancel::CancelToken;
 use crate::ports::{
     ArchiveFilter, BoxFuture, CheckoutState, CheckoutStore, Clock, DiscoverySettingsStore,
-    GitClient, GitError, GitResult, ProjectLinkStore, ProjectStore, RepositoryScanner,
-    RepositoryStore, ScanReport, ScanRequest, StoreError, StoreResult,
+    GitClient, GitError, GitResult, PreferencesStore, ProjectLinkStore, ProjectStore,
+    RepositoryScanner, RepositoryStore, ScanReport, ScanRequest, StoreError, StoreResult,
 };
 
 /// A clock that advances by one millisecond on every read.
@@ -40,6 +40,7 @@ struct State {
     roots: Vec<DiscoveryRoot>,
     exclusions: Vec<DiscoveryExclusion>,
     touched: Vec<LocalCheckoutId>,
+    preferences: HashMap<String, String>,
 }
 
 /// Implements every store port; mirrors the contract documented on the traits.
@@ -321,6 +322,19 @@ impl DiscoverySettingsStore for InMemoryStore {
     }
 }
 
+impl PreferencesStore for InMemoryStore {
+    fn get_preference(&self, key: &str) -> StoreResult<Option<String>> {
+        Ok(self.state().preferences.get(key).cloned())
+    }
+
+    fn set_preference(&self, key: &str, value: &str) -> StoreResult<()> {
+        self.state()
+            .preferences
+            .insert(key.to_owned(), value.to_owned());
+        Ok(())
+    }
+}
+
 /// Scanner returning a canned report and canned probe results.
 #[derive(Debug, Default)]
 pub struct FakeScanner {
@@ -360,7 +374,9 @@ impl RepositoryScanner for FakeScanner {
 pub struct FakeGit {
     pub remotes: Mutex<HashMap<PathBuf, GitResult<Vec<GitRemote>>>>,
     pub roots: Mutex<HashMap<PathBuf, GitResult<PathBuf>>>,
+    pub snapshots: Mutex<HashMap<PathBuf, GitResult<RepositorySnapshot>>>,
     pub remote_calls: AtomicUsize,
+    pub inspect_calls: AtomicUsize,
     pub delay: Duration,
     pub in_flight: AtomicUsize,
     pub max_in_flight: AtomicUsize,
@@ -426,8 +442,22 @@ impl GitClient for FakeGit {
         })
     }
 
-    fn inspect<'a>(&'a self, _path: &'a Path) -> BoxFuture<'a, GitResult<RepositorySnapshot>> {
-        Box::pin(async { Err(GitError::InvalidOutput) })
+    fn inspect<'a>(&'a self, path: &'a Path) -> BoxFuture<'a, GitResult<RepositorySnapshot>> {
+        Box::pin(async move {
+            self.inspect_calls.fetch_add(1, Ordering::SeqCst);
+            let now = self.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+            self.max_in_flight.fetch_max(now, Ordering::SeqCst);
+            if !self.delay.is_zero() {
+                tokio::time::sleep(self.delay).await;
+            }
+            self.in_flight.fetch_sub(1, Ordering::SeqCst);
+            self.snapshots
+                .lock()
+                .unwrap()
+                .get(path)
+                .cloned()
+                .unwrap_or(Err(GitError::InvalidOutput))
+        })
     }
 }
 

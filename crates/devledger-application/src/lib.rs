@@ -13,9 +13,11 @@ pub mod cancel;
 pub mod discovery;
 pub mod error;
 pub mod ports;
+pub mod preferences;
 pub mod projects;
 pub mod repositories;
 mod services;
+pub mod status;
 
 #[cfg(test)]
 mod testing;

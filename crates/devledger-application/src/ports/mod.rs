@@ -11,6 +11,6 @@ pub use scanner::{
     CheckoutState, RepositoryScanner, ScanIssue, ScanIssueKind, ScanReport, ScanRequest,
 };
 pub use store::{
-    ArchiveFilter, CheckoutStore, DiscoverySettingsStore, ProjectLinkStore, ProjectStore,
-    RepositoryStore, StoreError, StoreResult,
+    ArchiveFilter, CheckoutStore, DiscoverySettingsStore, PreferencesStore, ProjectLinkStore,
+    ProjectStore, RepositoryStore, StoreError, StoreResult,
 };

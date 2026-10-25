@@ -1,6 +1,8 @@
 use crate::discovery::DiscoveryService;
+use crate::preferences::PreferencesService;
 use crate::projects::ProjectService;
 use crate::repositories::RepositoryService;
+use crate::status::StatusService;
 
 /// The set of use-case services handed to the presentation layer.
 ///
@@ -10,4 +12,6 @@ pub struct AppServices {
     pub projects: ProjectService,
     pub repositories: RepositoryService,
     pub discovery: DiscoveryService,
+    pub status: StatusService,
+    pub preferences: PreferencesService,
 }

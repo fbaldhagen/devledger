@@ -126,3 +126,9 @@ pub trait ProjectLinkStore: Send + Sync {
         repository: RepositoryId,
     ) -> StoreResult<Vec<ProjectRepositoryLink>>;
 }
+
+/// Small key/value preferences (for example "scan on launch").
+pub trait PreferencesStore: Send + Sync {
+    fn get_preference(&self, key: &str) -> StoreResult<Option<String>>;
+    fn set_preference(&self, key: &str, value: &str) -> StoreResult<()>;
+}
