@@ -4,9 +4,13 @@
 //! world (`SQLite`, Git, `GitHub`, the clock) is expressed as a trait in
 //! [`ports`] and implemented by `devledger-infrastructure`.
 //!
-//! Ports and services are synchronous. Callers on the GTK side run them on a
-//! worker thread (see ADR 0004), so this crate needs no async runtime.
+//! Persistence-backed services are synchronous; callers on the GTK side run
+//! them on a worker thread (ADR 0004). Discovery is `async` because it
+//! coordinates Git processes; it relies on Tokio primitives only
+//! (`spawn_blocking`, `Semaphore`, `JoinSet`), never on I/O (ADR 0006).
 
+pub mod cancel;
+pub mod discovery;
 pub mod error;
 pub mod ports;
 pub mod projects;

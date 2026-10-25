@@ -440,9 +440,6 @@ mod tests {
                 .primary_repository,
             None
         );
-        assert_eq!(
-            f.projects.project_links(project.id).unwrap(),
-            [] as [devledger_domain::projects::ProjectRepositoryLink; 0]
-        );
+        assert!(f.projects.project_links(project.id).unwrap().is_empty());
     }
 }

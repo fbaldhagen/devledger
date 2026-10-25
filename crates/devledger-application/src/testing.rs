@@ -1,17 +1,24 @@
 //! In-memory fakes for application-layer tests.
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
+use std::time::Duration;
 
 use devledger_domain::common::Timestamp;
+use devledger_domain::discovery::{DiscoveryExclusion, DiscoveryRoot};
+use devledger_domain::git::{GitRemote, GitVersion, RepositorySnapshot};
 use devledger_domain::projects::{Project, ProjectId, ProjectRepositoryLink};
-use devledger_domain::repositories::{LocalCheckout, LocalCheckoutId, Repository, RepositoryId};
+use devledger_domain::repositories::{
+    LocalCheckout, LocalCheckoutId, Provider, Repository, RepositoryId,
+};
 
+use crate::cancel::CancelToken;
 use crate::ports::{
-    ArchiveFilter, CheckoutStore, Clock, ProjectLinkStore, ProjectStore, RepositoryStore,
-    StoreError, StoreResult,
+    ArchiveFilter, BoxFuture, CheckoutState, CheckoutStore, Clock, DiscoverySettingsStore,
+    GitClient, GitError, GitResult, ProjectLinkStore, ProjectStore, RepositoryScanner,
+    RepositoryStore, ScanReport, ScanRequest, StoreError, StoreResult,
 };
 
 /// A clock that advances by one millisecond on every read.
@@ -30,6 +37,9 @@ struct State {
     repositories: HashMap<RepositoryId, Repository>,
     checkouts: HashMap<LocalCheckoutId, LocalCheckout>,
     links: Vec<ProjectRepositoryLink>,
+    roots: Vec<DiscoveryRoot>,
+    exclusions: Vec<DiscoveryExclusion>,
+    touched: Vec<LocalCheckoutId>,
 }
 
 /// Implements every store port; mirrors the contract documented on the traits.
@@ -117,6 +127,26 @@ impl RepositoryStore for InMemoryStore {
         Ok(repos)
     }
 
+    fn find_repository_by_remote(
+        &self,
+        provider: Provider,
+        owner: &str,
+        name: &str,
+    ) -> StoreResult<Option<Repository>> {
+        Ok(self
+            .state()
+            .repositories
+            .values()
+            .find(|r| {
+                r.remote.as_ref().is_some_and(|remote| {
+                    remote.provider == provider
+                        && remote.owner.eq_ignore_ascii_case(owner)
+                        && r.name.as_str().eq_ignore_ascii_case(name)
+                })
+            })
+            .cloned())
+    }
+
     fn delete_repository(&self, id: RepositoryId) -> StoreResult<()> {
         let mut state = self.state();
         if state.repositories.remove(&id).is_none() {
@@ -192,6 +222,212 @@ impl CheckoutStore for InMemoryStore {
             .remove(&id)
             .map(|_| ())
             .ok_or(StoreError::NotFound { entity: "checkout" })
+    }
+
+    fn touch_checkouts(&self, ids: &[LocalCheckoutId], at: Timestamp) -> StoreResult<()> {
+        let mut state = self.state();
+        for id in ids {
+            if let Some(checkout) = state.checkouts.get_mut(id) {
+                checkout.last_discovered_at = at;
+            }
+        }
+        state.touched.extend_from_slice(ids);
+        Ok(())
+    }
+
+    fn register_checkout(
+        &self,
+        new_repository: Option<&Repository>,
+        checkout: &LocalCheckout,
+    ) -> StoreResult<()> {
+        let mut state = self.state();
+        if state.checkouts.values().any(|c| c.path == checkout.path) {
+            return Err(StoreError::Conflict {
+                reason: "duplicate path",
+            });
+        }
+        if let Some(repository) = new_repository {
+            state.repositories.insert(repository.id, repository.clone());
+        }
+        state.checkouts.insert(checkout.id, checkout.clone());
+        Ok(())
+    }
+}
+
+impl InMemoryStore {
+    /// Ids passed to `touch_checkouts`, in call order.
+    pub fn touched(&self) -> Vec<LocalCheckoutId> {
+        self.state().touched.clone()
+    }
+}
+
+impl DiscoverySettingsStore for InMemoryStore {
+    fn list_roots(&self) -> StoreResult<Vec<DiscoveryRoot>> {
+        let mut roots = self.state().roots.clone();
+        roots.sort_by(|a, b| a.path.cmp(&b.path));
+        Ok(roots)
+    }
+
+    fn add_root(&self, root: &DiscoveryRoot) -> StoreResult<()> {
+        let mut state = self.state();
+        if state.roots.iter().any(|r| r.path == root.path) {
+            return Err(StoreError::Conflict {
+                reason: "duplicate root",
+            });
+        }
+        state.roots.push(root.clone());
+        Ok(())
+    }
+
+    fn remove_root(&self, path: &Path) -> StoreResult<()> {
+        let mut state = self.state();
+        let before = state.roots.len();
+        state.roots.retain(|r| r.path != path);
+        if state.roots.len() == before {
+            return Err(StoreError::NotFound {
+                entity: "discovery root",
+            });
+        }
+        Ok(())
+    }
+
+    fn list_exclusions(&self) -> StoreResult<Vec<DiscoveryExclusion>> {
+        let mut all = self.state().exclusions.clone();
+        all.sort_by(|a, b| a.path.cmp(&b.path));
+        Ok(all)
+    }
+
+    fn add_exclusion(&self, exclusion: &DiscoveryExclusion) -> StoreResult<()> {
+        let mut state = self.state();
+        if state.exclusions.iter().any(|e| e.path == exclusion.path) {
+            return Err(StoreError::Conflict {
+                reason: "duplicate exclusion",
+            });
+        }
+        state.exclusions.push(exclusion.clone());
+        Ok(())
+    }
+
+    fn remove_exclusion(&self, path: &Path) -> StoreResult<()> {
+        let mut state = self.state();
+        let before = state.exclusions.len();
+        state.exclusions.retain(|e| e.path != path);
+        if state.exclusions.len() == before {
+            return Err(StoreError::NotFound {
+                entity: "exclusion",
+            });
+        }
+        Ok(())
+    }
+}
+
+/// Scanner returning a canned report and canned probe results.
+#[derive(Debug, Default)]
+pub struct FakeScanner {
+    pub report: Mutex<ScanReport>,
+    pub states: Mutex<HashMap<PathBuf, CheckoutState>>,
+    pub scans: AtomicUsize,
+}
+
+impl FakeScanner {
+    pub fn finding(paths: &[&str]) -> Self {
+        let scanner = Self::default();
+        scanner.report.lock().unwrap().repositories = paths.iter().map(PathBuf::from).collect();
+        scanner
+    }
+}
+
+impl RepositoryScanner for FakeScanner {
+    fn scan(&self, _request: &ScanRequest, cancel: &CancelToken) -> ScanReport {
+        self.scans.fetch_add(1, Ordering::SeqCst);
+        let mut report = self.report.lock().unwrap().clone();
+        report.cancelled |= cancel.is_cancelled();
+        report
+    }
+
+    fn probe(&self, path: &Path) -> CheckoutState {
+        self.states
+            .lock()
+            .unwrap()
+            .get(path)
+            .copied()
+            .unwrap_or(CheckoutState::PathMissing)
+    }
+}
+
+/// Git double: canned answers, call counting and concurrency tracking.
+#[derive(Debug, Default)]
+pub struct FakeGit {
+    pub remotes: Mutex<HashMap<PathBuf, GitResult<Vec<GitRemote>>>>,
+    pub roots: Mutex<HashMap<PathBuf, GitResult<PathBuf>>>,
+    pub remote_calls: AtomicUsize,
+    pub delay: Duration,
+    pub in_flight: AtomicUsize,
+    pub max_in_flight: AtomicUsize,
+}
+
+impl FakeGit {
+    pub fn with_remote(self, path: &str, url: Option<&str>) -> Self {
+        let remotes = url
+            .map(|url| GitRemote {
+                name: "origin".to_owned(),
+                fetch_url: Some(url.to_owned()),
+                push_url: None,
+            })
+            .into_iter()
+            .collect();
+        self.remotes
+            .lock()
+            .unwrap()
+            .insert(PathBuf::from(path), Ok(remotes));
+        self
+    }
+
+    pub fn failing(self, path: &str, error: GitError) -> Self {
+        self.remotes
+            .lock()
+            .unwrap()
+            .insert(PathBuf::from(path), Err(error));
+        self
+    }
+}
+
+impl GitClient for FakeGit {
+    fn version(&self) -> BoxFuture<'_, GitResult<GitVersion>> {
+        Box::pin(async { Ok(GitVersion::new(2, 43, 0)) })
+    }
+
+    fn locate_work_tree<'a>(&'a self, path: &'a Path) -> BoxFuture<'a, GitResult<PathBuf>> {
+        Box::pin(async move {
+            self.roots
+                .lock()
+                .unwrap()
+                .get(path)
+                .cloned()
+                .unwrap_or(Err(GitError::NotARepository))
+        })
+    }
+
+    fn remotes<'a>(&'a self, root: &'a Path) -> BoxFuture<'a, GitResult<Vec<GitRemote>>> {
+        Box::pin(async move {
+            self.remote_calls.fetch_add(1, Ordering::SeqCst);
+            let now = self.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+            self.max_in_flight.fetch_max(now, Ordering::SeqCst);
+            if !self.delay.is_zero() {
+                tokio::time::sleep(self.delay).await;
+            }
+            self.in_flight.fetch_sub(1, Ordering::SeqCst);
+            self.remotes
+                .lock()
+                .unwrap()
+                .get(root)
+                .cloned()
+                .unwrap_or(Ok(Vec::new()))
+        })
+    }
+
+    fn inspect<'a>(&'a self, _path: &'a Path) -> BoxFuture<'a, GitResult<RepositorySnapshot>> {
+        Box::pin(async { Err(GitError::InvalidOutput) })
     }
 }
 

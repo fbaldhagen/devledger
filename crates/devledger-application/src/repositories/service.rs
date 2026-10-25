@@ -153,7 +153,7 @@ mod tests {
         let err = service()
             .add_checkout(Path::new("relative/repo"), None, None)
             .unwrap_err();
-        assert!(matches!(err, ApplicationError::InvalidCheckoutPath(_)));
+        assert!(matches!(err, ApplicationError::InvalidPath(_)));
     }
 
     #[test]
@@ -212,9 +212,6 @@ mod tests {
         assert_eq!(detached.repository_id, None);
 
         svc.remove_checkout(checkout.id).unwrap();
-        assert_eq!(
-            svc.list_checkouts().unwrap(),
-            [] as [devledger_domain::repositories::LocalCheckout; 0]
-        );
+        assert!(svc.list_checkouts().unwrap().is_empty());
     }
 }

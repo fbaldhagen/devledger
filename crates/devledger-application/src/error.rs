@@ -1,7 +1,7 @@
 use devledger_domain::common::NameError;
-use devledger_domain::repositories::CheckoutPathError;
+use devledger_domain::common::PathError;
 
-use crate::ports::StoreError;
+use crate::ports::{GitError, StoreError};
 
 /// Convenience alias used by application-layer operations.
 pub type ApplicationResult<T> = Result<T, ApplicationError>;
@@ -17,9 +17,13 @@ pub enum ApplicationError {
     #[error("invalid name: {0}")]
     InvalidName(#[from] NameError),
 
-    /// The caller supplied a path that cannot identify a checkout.
-    #[error("invalid checkout path: {0}")]
-    InvalidCheckoutPath(#[from] CheckoutPathError),
+    /// The caller supplied a path that cannot be used.
+    #[error("invalid path: {0}")]
+    InvalidPath(#[from] PathError),
+
+    /// Git could not do what was asked.
+    #[error(transparent)]
+    Git(#[from] GitError),
 
     /// A requested entity does not exist.
     #[error("{entity} not found")]

@@ -1,7 +1,11 @@
 use std::path::Path;
 
+use devledger_domain::common::Timestamp;
+use devledger_domain::discovery::{DiscoveryExclusion, DiscoveryRoot};
 use devledger_domain::projects::{Project, ProjectId, ProjectRepositoryLink};
-use devledger_domain::repositories::{LocalCheckout, LocalCheckoutId, Repository, RepositoryId};
+use devledger_domain::repositories::{
+    LocalCheckout, LocalCheckoutId, Provider, Repository, RepositoryId,
+};
 
 pub type StoreResult<T> = Result<T, StoreError>;
 
@@ -50,6 +54,15 @@ pub trait RepositoryStore: Send + Sync {
     /// Lists repositories ordered by name (case-insensitive).
     fn list_repositories(&self) -> StoreResult<Vec<Repository>>;
 
+    /// Finds the repository for a provider's `owner/name`, ignoring case
+    /// (GitHub names are case-insensitive).
+    fn find_repository_by_remote(
+        &self,
+        provider: Provider,
+        owner: &str,
+        name: &str,
+    ) -> StoreResult<Option<Repository>>;
+
     /// Deletes a repository atomically: its project links are removed, any
     /// project using it as primary repository has that cleared, and its
     /// checkouts are kept but detached.
@@ -67,6 +80,33 @@ pub trait CheckoutStore: Send + Sync {
     fn list_checkouts(&self) -> StoreResult<Vec<LocalCheckout>>;
     fn list_checkouts_for_repository(&self, id: RepositoryId) -> StoreResult<Vec<LocalCheckout>>;
     fn delete_checkout(&self, id: LocalCheckoutId) -> StoreResult<()>;
+
+    /// Records that these checkouts were seen again, in one write.
+    fn touch_checkouts(&self, ids: &[LocalCheckoutId], at: Timestamp) -> StoreResult<()>;
+
+    /// Atomically stores a checkout together with the repository record it
+    /// belongs to, when that record is new. Fails with `Conflict` (storing
+    /// nothing) if the checkout path is already registered.
+    fn register_checkout(
+        &self,
+        new_repository: Option<&Repository>,
+        checkout: &LocalCheckout,
+    ) -> StoreResult<()>;
+}
+
+/// Persistence of repository discovery settings.
+pub trait DiscoverySettingsStore: Send + Sync {
+    /// Roots ordered by path.
+    fn list_roots(&self) -> StoreResult<Vec<DiscoveryRoot>>;
+    /// Fails with `Conflict` if the root already exists.
+    fn add_root(&self, root: &DiscoveryRoot) -> StoreResult<()>;
+    fn remove_root(&self, path: &Path) -> StoreResult<()>;
+
+    /// Exclusions ordered by path.
+    fn list_exclusions(&self) -> StoreResult<Vec<DiscoveryExclusion>>;
+    /// Fails with `Conflict` if the exclusion already exists.
+    fn add_exclusion(&self, exclusion: &DiscoveryExclusion) -> StoreResult<()>;
+    fn remove_exclusion(&self, path: &Path) -> StoreResult<()>;
 }
 
 pub trait ProjectLinkStore: Send + Sync {

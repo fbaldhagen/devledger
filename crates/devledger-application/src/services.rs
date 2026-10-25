@@ -1,3 +1,4 @@
+use crate::discovery::DiscoveryService;
 use crate::projects::ProjectService;
 use crate::repositories::RepositoryService;
 
@@ -8,4 +9,5 @@ use crate::repositories::RepositoryService;
 pub struct AppServices {
     pub projects: ProjectService,
     pub repositories: RepositoryService,
+    pub discovery: DiscoveryService,
 }
