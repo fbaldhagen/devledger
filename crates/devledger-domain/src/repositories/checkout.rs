@@ -1,18 +1,12 @@
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
-use crate::common::{Id, Timestamp};
+use crate::common::{Id, PathError, Timestamp, normalise_absolute};
 use crate::repositories::RepositoryId;
 
 pub type LocalCheckoutId = Id<LocalCheckout>;
 
 /// Why a path cannot identify a local checkout.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum CheckoutPathError {
-    #[error("checkout path must be absolute")]
-    NotAbsolute,
-    #[error("checkout path must not contain `..` components")]
-    ContainsParentDirectory,
-}
+pub type CheckoutPathError = PathError;
 
 /// A working copy of a repository on the local filesystem.
 ///
@@ -39,21 +33,11 @@ impl LocalCheckout {
         Ok(Self {
             id: LocalCheckoutId::generate(),
             repository_id: None,
-            path: normalise_path(path.as_ref())?,
+            path: normalise_absolute(path.as_ref())?,
             display_name: None,
             last_discovered_at: now,
         })
     }
-}
-
-fn normalise_path(path: &Path) -> Result<PathBuf, CheckoutPathError> {
-    if !path.is_absolute() {
-        return Err(CheckoutPathError::NotAbsolute);
-    }
-    if path.components().any(|c| matches!(c, Component::ParentDir)) {
-        return Err(CheckoutPathError::ContainsParentDirectory);
-    }
-    Ok(path.components().collect())
 }
 
 #[cfg(test)]

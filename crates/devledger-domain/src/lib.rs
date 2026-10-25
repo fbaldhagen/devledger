@@ -4,5 +4,7 @@
 //! execution. See `docs/architecture/overview.md` for the dependency rules.
 
 pub mod common;
+pub mod discovery;
+pub mod git;
 pub mod projects;
 pub mod repositories;
