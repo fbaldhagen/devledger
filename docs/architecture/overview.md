@@ -46,6 +46,18 @@ synchronous traits in `devledger-application::ports`; `SqliteStore` in
 `devledger-infrastructure` implements all of them. The composition root builds
 `AppServices` (project and repository use cases) and hands it to the UI.
 
+## Git and discovery
+
+See [ADR 0006](../decisions/0006-git-adapter-and-discovery.md). `GitClient`
+(async port) is implemented by `GitCli`; `RepositoryScanner` (blocking port)
+by `FsScanner`. `DiscoveryService` orchestrates both with the stores.
+
+## UI
+
+See [ADR 0005](../decisions/0005-ui-structure-and-patterns.md): sidebar +
+stack navigation, a generic searchable `MasterList`, a four-state `StateStack`
+for every data region, and a single `UiContext::call` path for background work.
+
 ## Where things will go
 
 | Spec area | Crate / module (planned) |

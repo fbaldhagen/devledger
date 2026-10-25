@@ -36,7 +36,29 @@ Before every commit:
 ```sh
 cargo fmt --all
 cargo clippy --workspace --all-targets -- -D warnings
+cargo build --workspace      # without tests: catches features enabled only by dev-dependencies
 cargo test --workspace
+```
+
+## Tests that need Git
+
+Integration tests create real repositories in temporary directories and run
+the system `git` with an isolated environment (no global/system config). They
+never touch your own repositories. Optional timing run:
+
+```sh
+cargo test --release -p devledger-infrastructure --test discovery_perf -- --ignored --nocapture
+```
+
+## Trying the UI without a desktop session
+
+CI and agents have no display. A virtual X server is enough for a smoke test:
+
+```sh
+sudo apt install xvfb xdotool imagemagick
+Xvfb :99 -screen 0 1400x900x24 &
+DISPLAY=:99 GDK_BACKEND=x11 GSK_RENDERER=cairo XDG_DATA_HOME=/tmp/dl cargo run &
+DISPLAY=:99 import -window root shot.png
 ```
 
 ## Architecture rules
