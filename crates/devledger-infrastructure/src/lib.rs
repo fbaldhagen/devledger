@@ -4,6 +4,8 @@
 //! leak into the domain or application crates.
 
 pub mod clock;
+pub mod discovery;
+pub mod git;
 pub mod logging;
 pub mod paths;
 pub mod persistence;
