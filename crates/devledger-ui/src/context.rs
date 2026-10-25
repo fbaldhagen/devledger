@@ -1,6 +1,8 @@
+use std::future::Future;
+
 use devledger_application::AppServices;
 
-use crate::bridge::BackgroundRunner;
+use crate::bridge::{BackgroundRunner, TaskHandle};
 use crate::components::Banner;
 
 /// Everything a view needs to talk to the rest of the application.
@@ -38,5 +40,22 @@ impl UiContext {
     {
         let services = self.services.clone();
         self.runner.run_blocking(move || work(&services), on_done);
+    }
+
+    /// Runs an `async` use case on the Tokio runtime and delivers its result
+    /// to `on_done` on the GTK main thread. Aborting the returned handle drops
+    /// the future, which cancels any Git processes it started.
+    pub fn run<T, Fut>(
+        &self,
+        work: impl FnOnce(AppServices) -> Fut + Send + 'static,
+        on_done: impl FnOnce(T) + 'static,
+    ) -> TaskHandle
+    where
+        T: Send + 'static,
+        Fut: Future<Output = T> + Send + 'static,
+    {
+        let services = self.services.clone();
+        self.runner
+            .run(async move { work(services).await }, on_done)
     }
 }

@@ -20,6 +20,9 @@ mod context;
 mod errors;
 mod format;
 mod navigation;
+mod scan;
+mod status_text;
+mod text;
 mod views;
 mod window;
 

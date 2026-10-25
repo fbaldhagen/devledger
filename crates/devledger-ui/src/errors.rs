@@ -4,6 +4,8 @@ use devledger_application::ApplicationError;
 use devledger_domain::common::NameError;
 use devledger_domain::common::PathError;
 
+use crate::text::sentence;
+
 /// Returns a short, actionable message suitable for showing in the UI.
 ///
 /// Technical details of unexpected failures are written to the log, never
@@ -23,7 +25,7 @@ pub fn user_message(error: &ApplicationError) -> String {
         ApplicationError::InvalidPath(PathError::ContainsParentDirectory) => {
             "The folder path must not contain “..”.".to_owned()
         }
-        ApplicationError::Git(error) => error.to_string(),
+        ApplicationError::Git(error) => sentence(&error.to_string()),
         ApplicationError::NotFound { entity } => {
             format!("That {entity} no longer exists. Refresh the view and try again.")
         }
@@ -33,20 +35,6 @@ pub fn user_message(error: &ApplicationError) -> String {
             format!("DevLedger couldn’t use its {resource}. See the log for details.")
         }
     }
-}
-
-/// Capitalises the first letter and ends with a full stop.
-fn sentence(text: &str) -> String {
-    let mut chars = text.chars();
-    let Some(first) = chars.next() else {
-        return String::new();
-    };
-    let mut out: String = first.to_uppercase().collect();
-    out.push_str(chars.as_str());
-    if !out.ends_with('.') {
-        out.push('.');
-    }
-    out
 }
 
 #[cfg(test)]
@@ -71,6 +59,13 @@ mod tests {
     }
 
     #[test]
+    fn git_problems_read_as_sentences() {
+        use devledger_application::ports::GitError;
+        let error = ApplicationError::Git(GitError::NotARepository);
+        assert_eq!(user_message(&error), "This folder is not a Git repository.");
+    }
+
+    #[test]
     fn missing_entities_suggest_refreshing() {
         let error = ApplicationError::NotFound { entity: "project" };
         assert!(user_message(&error).starts_with("That project no longer exists"));
@@ -85,12 +80,5 @@ mod tests {
         let message = user_message(&error);
         assert!(message.contains("storage"));
         assert!(!message.contains("/secret/path"));
-    }
-
-    #[test]
-    fn sentence_handles_edge_cases() {
-        assert_eq!(sentence(""), "");
-        assert_eq!(sentence("already done."), "Already done.");
-        assert_eq!(sentence("élan"), "Élan.");
     }
 }
