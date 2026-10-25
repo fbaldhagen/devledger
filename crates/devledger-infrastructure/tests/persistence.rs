@@ -666,3 +666,21 @@ fn a_version_one_database_with_data_upgrades_in_place() {
         "the new tables exist"
     );
 }
+
+#[test]
+fn preferences_are_stored_updated_and_persist() {
+    use devledger_application::ports::PreferencesStore;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("prefs.db");
+    {
+        let store = SqliteStore::open(&path).unwrap();
+        assert_eq!(store.get_preference("k").unwrap(), None);
+        store.set_preference("k", "one").unwrap();
+        store.set_preference("k", "two").unwrap();
+        store.set_preference("other", "x").unwrap();
+    }
+    let store = SqliteStore::open(&path).unwrap();
+    assert_eq!(store.get_preference("k").unwrap().as_deref(), Some("two"));
+    assert_eq!(store.get_preference("other").unwrap().as_deref(), Some("x"));
+}

@@ -11,6 +11,7 @@ mod discovery;
 mod error;
 mod links;
 mod migrations;
+mod preferences;
 mod projects;
 mod repositories;
 
