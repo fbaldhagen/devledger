@@ -52,6 +52,11 @@ See [ADR 0006](../decisions/0006-git-adapter-and-discovery.md). `GitClient`
 (async port) is implemented by `GitCli`; `RepositoryScanner` (blocking port)
 by `FsScanner`. `DiscoveryService` orchestrates both with the stores.
 
+## Live status
+
+See [ADR 0007](../decisions/0007-discovery-and-status-ux.md). `StatusService`
+observes checkouts on demand; results are stamped and never persisted.
+
 ## UI
 
 See [ADR 0005](../decisions/0005-ui-structure-and-patterns.md): sidebar +
