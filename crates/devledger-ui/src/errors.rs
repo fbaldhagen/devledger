@@ -2,7 +2,7 @@
 
 use devledger_application::ApplicationError;
 use devledger_domain::common::NameError;
-use devledger_domain::repositories::CheckoutPathError;
+use devledger_domain::common::PathError;
 
 /// Returns a short, actionable message suitable for showing in the UI.
 ///
@@ -17,12 +17,13 @@ pub fn user_message(error: &ApplicationError) -> String {
         ApplicationError::InvalidName(NameError::ContainsControlCharacters) => {
             "Names cannot contain control characters.".to_owned()
         }
-        ApplicationError::InvalidCheckoutPath(CheckoutPathError::NotAbsolute) => {
+        ApplicationError::InvalidPath(PathError::NotAbsolute) => {
             "Choose a folder with an absolute path.".to_owned()
         }
-        ApplicationError::InvalidCheckoutPath(CheckoutPathError::ContainsParentDirectory) => {
+        ApplicationError::InvalidPath(PathError::ContainsParentDirectory) => {
             "The folder path must not contain “..”.".to_owned()
         }
+        ApplicationError::Git(error) => error.to_string(),
         ApplicationError::NotFound { entity } => {
             format!("That {entity} no longer exists. Refresh the view and try again.")
         }

@@ -4,10 +4,13 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use devledger_application::AppServices;
+use devledger_application::discovery::{DiscoveryConfig, DiscoveryService};
 use devledger_application::ports::Clock;
 use devledger_application::projects::ProjectService;
 use devledger_application::repositories::RepositoryService;
 use devledger_infrastructure::clock::SystemClock;
+use devledger_infrastructure::discovery::FsScanner;
+use devledger_infrastructure::git::{GitCli, GitCliConfig};
 use devledger_infrastructure::logging;
 use devledger_infrastructure::paths::AppDirs;
 use devledger_infrastructure::persistence::SqliteStore;
@@ -42,12 +45,6 @@ fn main() -> ExitCode {
     };
     tracing::debug!(path = %dirs.database_path().display(), "database ready");
 
-    let clock: Arc<dyn Clock> = Arc::new(SystemClock);
-    let services = AppServices {
-        projects: ProjectService::new(store.clone(), store.clone(), store.clone(), clock.clone()),
-        repositories: RepositoryService::new(store.clone(), store, clock),
-    };
-
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .worker_threads(BACKGROUND_WORKER_THREADS)
         .thread_name("devledger-bg")
@@ -59,6 +56,28 @@ fn main() -> ExitCode {
             tracing::error!(%error, "failed to start the background runtime");
             return ExitCode::FAILURE;
         }
+    };
+
+    // Git is optional: without it the app still works from local data.
+    let git = Arc::new(GitCli::new(GitCliConfig::default()));
+    match runtime.block_on(git.verify()) {
+        Ok(version) => tracing::info!(%version, "Git is available"),
+        Err(error) => tracing::warn!(%error, "Git features will be unavailable"),
+    }
+
+    let clock: Arc<dyn Clock> = Arc::new(SystemClock);
+    let services = AppServices {
+        projects: ProjectService::new(store.clone(), store.clone(), store.clone(), clock.clone()),
+        repositories: RepositoryService::new(store.clone(), store.clone(), clock.clone()),
+        discovery: DiscoveryService::new(
+            store.clone(),
+            Arc::new(FsScanner::default()),
+            git,
+            store.clone(),
+            store,
+            clock,
+            DiscoveryConfig::default(),
+        ),
     };
 
     devledger_ui::run(runtime.handle().clone(), services)
