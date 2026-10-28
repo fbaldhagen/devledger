@@ -48,6 +48,7 @@ never touch your own repositories. Optional timing run:
 
 ```sh
 cargo test --release -p devledger-infrastructure --test discovery_perf -- --ignored --nocapture
+cargo test --release -p devledger-infrastructure --test history_perf -- --ignored --nocapture   # 120k commits
 ```
 
 ## Trying the UI without a desktop session
