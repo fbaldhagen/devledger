@@ -1,4 +1,5 @@
 use crate::discovery::DiscoveryService;
+use crate::history::HistoryService;
 use crate::preferences::PreferencesService;
 use crate::projects::ProjectService;
 use crate::repositories::RepositoryService;
@@ -13,5 +14,6 @@ pub struct AppServices {
     pub repositories: RepositoryService,
     pub discovery: DiscoveryService,
     pub status: StatusService,
+    pub history: HistoryService,
     pub preferences: PreferencesService,
 }

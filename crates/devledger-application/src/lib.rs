@@ -12,6 +12,7 @@
 pub mod cancel;
 pub mod discovery;
 pub mod error;
+pub mod history;
 pub mod ports;
 pub mod preferences;
 pub mod projects;

@@ -8,7 +8,10 @@ use std::time::Duration;
 
 use devledger_domain::common::Timestamp;
 use devledger_domain::discovery::{DiscoveryExclusion, DiscoveryRoot};
-use devledger_domain::git::{GitRemote, GitVersion, RepositorySnapshot};
+use devledger_domain::git::{
+    BranchComparison, CommitDetails, CommitId, CommitSummary, DiffSource, FileChange, FileDiff,
+    GitRef, GitRemote, GitVersion, RepositorySnapshot, WorkingTreeChanges,
+};
 use devledger_domain::projects::{Project, ProjectId, ProjectRepositoryLink};
 use devledger_domain::repositories::{
     LocalCheckout, LocalCheckoutId, Provider, Repository, RepositoryId,
@@ -17,8 +20,9 @@ use devledger_domain::repositories::{
 use crate::cancel::CancelToken;
 use crate::ports::{
     ArchiveFilter, BoxFuture, CheckoutState, CheckoutStore, Clock, DiscoverySettingsStore,
-    GitClient, GitError, GitResult, PreferencesStore, ProjectLinkStore, ProjectStore,
-    RepositoryScanner, RepositoryStore, ScanReport, ScanRequest, StoreError, StoreResult,
+    GitClient, GitError, GitHistory, GitResult, LogRequest, ParentChoice, PreferencesStore,
+    ProjectLinkStore, ProjectStore, RepositoryScanner, RepositoryStore, ScanReport, ScanRequest,
+    StoreError, StoreResult,
 };
 
 /// A clock that advances by one millisecond on every read.
@@ -520,5 +524,99 @@ impl ProjectLinkStore for InMemoryStore {
             .filter(|l| l.repository_id == repository)
             .cloned()
             .collect())
+    }
+}
+
+/// History double: serves slices of a canned commit list.
+#[derive(Debug, Default)]
+pub struct FakeHistory {
+    commits: Vec<CommitSummary>,
+    failure: Option<GitError>,
+    pub calls: AtomicUsize,
+    last: Mutex<Option<LogRequest>>,
+}
+
+impl FakeHistory {
+    pub fn with_commits(commits: Vec<CommitSummary>) -> Self {
+        Self {
+            commits,
+            ..Self::default()
+        }
+    }
+
+    pub fn failing(error: GitError) -> Self {
+        Self {
+            failure: Some(error),
+            ..Self::default()
+        }
+    }
+
+    pub fn last_request(&self) -> Option<LogRequest> {
+        self.last.lock().unwrap().clone()
+    }
+
+    fn outcome<T>(&self, value: T) -> GitResult<T> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        self.failure.clone().map_or(Ok(value), Err)
+    }
+}
+
+impl GitHistory for FakeHistory {
+    fn refs<'a>(&'a self, _repo: &'a Path) -> BoxFuture<'a, GitResult<Vec<GitRef>>> {
+        Box::pin(async move { self.outcome(Vec::new()) })
+    }
+
+    fn log<'a>(
+        &'a self,
+        _repo: &'a Path,
+        request: &'a LogRequest,
+    ) -> BoxFuture<'a, GitResult<Vec<CommitSummary>>> {
+        Box::pin(async move {
+            *self.last.lock().unwrap() = Some(request.clone());
+            let page = self
+                .commits
+                .iter()
+                .skip(request.skip)
+                .take(request.limit)
+                .cloned()
+                .collect();
+            self.outcome(page)
+        })
+    }
+
+    fn commit_details<'a>(
+        &'a self,
+        _repo: &'a Path,
+        _id: &'a CommitId,
+        _parent: ParentChoice,
+    ) -> BoxFuture<'a, GitResult<CommitDetails>> {
+        Box::pin(async move { Err(GitError::InvalidOutput) })
+    }
+
+    fn file_diff<'a>(
+        &'a self,
+        _repo: &'a Path,
+        _source: &'a DiffSource,
+        _file: &'a FileChange,
+    ) -> BoxFuture<'a, GitResult<FileDiff>> {
+        Box::pin(async move { self.outcome(FileDiff::default()) })
+    }
+
+    fn working_tree<'a>(&'a self, _repo: &'a Path) -> BoxFuture<'a, GitResult<WorkingTreeChanges>> {
+        Box::pin(async move { self.outcome(WorkingTreeChanges::default()) })
+    }
+
+    fn compare<'a>(
+        &'a self,
+        _repo: &'a Path,
+        _left: &'a str,
+        _right: &'a str,
+    ) -> BoxFuture<'a, GitResult<BranchComparison>> {
+        Box::pin(async move {
+            self.outcome(BranchComparison {
+                left_only: 0,
+                right_only: 0,
+            })
+        })
     }
 }

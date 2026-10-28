@@ -34,6 +34,8 @@ pub enum GitError {
     TimedOut,
     #[error("Git produced more output than DevLedger will read")]
     OutputTooLarge,
+    #[error("that request is not valid")]
+    InvalidRequest,
     #[error("Git returned output DevLedger could not understand")]
     InvalidOutput,
     #[error("Git failed (exit code {code:?})")]

@@ -2,11 +2,13 @@
 
 mod clock;
 mod git;
+mod history;
 mod scanner;
 mod store;
 
 pub use clock::Clock;
 pub use git::{BoxFuture, GitClient, GitError, GitResult};
+pub use history::{GitHistory, HistorySelection, LogRequest, ParentChoice};
 pub use scanner::{
     CheckoutState, RepositoryScanner, ScanIssue, ScanIssueKind, ScanReport, ScanRequest,
 };
