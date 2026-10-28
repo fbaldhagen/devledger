@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use devledger_application::AppServices;
 use devledger_application::discovery::{DiscoveryConfig, DiscoveryService};
+use devledger_application::history::HistoryService;
 use devledger_application::ports::Clock;
 use devledger_application::preferences::PreferencesService;
 use devledger_application::projects::ProjectService;
@@ -84,7 +85,8 @@ fn main() -> ExitCode {
             clock.clone(),
             DiscoveryConfig::default(),
         ),
-        status: StatusService::new(git, scanner, clock, STATUS_CONCURRENCY),
+        status: StatusService::new(git.clone(), scanner, clock, STATUS_CONCURRENCY),
+        history: HistoryService::new(git),
         preferences: PreferencesService::new(store),
     };
 
