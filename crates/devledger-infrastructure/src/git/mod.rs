@@ -6,6 +6,8 @@
 //! [`parse`], so it can be tested without Git.
 
 mod cli;
+mod history;
+mod history_parse;
 mod operation;
 mod parse;
 mod runner;

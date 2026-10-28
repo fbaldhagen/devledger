@@ -49,7 +49,7 @@ impl Default for GitCliConfig {
 /// runs them so they cannot modify it (no optional locks, no hooks).
 #[derive(Debug, Clone)]
 pub struct GitCli {
-    runner: GitRunner,
+    pub(super) runner: GitRunner,
 }
 
 impl GitCli {

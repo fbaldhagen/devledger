@@ -1,4 +1,4 @@
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
@@ -61,13 +61,34 @@ impl GitRunner {
     }
 
     /// Runs `git [-C dir] args...` and returns its standard output. Exit codes
-    /// in `accepted` are not errors.
-    pub async fn run(
+    /// in `accepted` are not errors. Output beyond the default limit is an
+    /// error ([`GitError::OutputTooLarge`]).
+    pub async fn run<S: AsRef<OsStr>>(
         &self,
         dir: Option<&Path>,
-        args: &[&str],
+        args: &[S],
         accepted: &[i32],
     ) -> GitResult<Vec<u8>> {
+        let (stdout, truncated) = self
+            .run_limited(dir, args, accepted, self.max_stdout)
+            .await?;
+        if truncated {
+            Err(GitError::OutputTooLarge)
+        } else {
+            Ok(stdout)
+        }
+    }
+
+    /// Like [`run`](Self::run), but stops reading at `limit` bytes, kills Git,
+    /// and returns what was read together with `true`. Used where a prefix of
+    /// the output is useful (large diffs).
+    pub async fn run_limited<S: AsRef<OsStr>>(
+        &self,
+        dir: Option<&Path>,
+        args: &[S],
+        accepted: &[i32],
+        limit: usize,
+    ) -> GitResult<(Vec<u8>, bool)> {
         let _permit = self
             .permits
             .acquire()
@@ -79,12 +100,14 @@ impl GitRunner {
             // Opportunistic index refreshes would modify the repository.
             .arg("--no-optional-locks")
             // A repository's own config must not make us execute programs.
-            .args(["-c", "core.fsmonitor=false"]);
+            .args(["-c", "core.fsmonitor=false"])
+            // Never invoke gpg to verify signatures while reading history.
+            .args(["-c", "log.showSignature=false"]);
         if let Some(dir) = dir {
             command.arg("-C").arg(dir);
         }
         command
-            .args(args)
+            .args(args.iter().map(AsRef::as_ref))
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -92,7 +115,11 @@ impl GitRunner {
             .env("LC_ALL", "C")
             .env("GIT_TERMINAL_PROMPT", "0")
             .env("GIT_OPTIONAL_LOCKS", "0")
-            .env("GIT_PAGER", "cat");
+            .env("GIT_PAGER", "cat")
+            // Paths we pass are file names, never patterns.
+            .env("GIT_LITERAL_PATHSPECS", "1")
+            // Partial clones must not fetch missing objects over the network.
+            .env("GIT_NO_LAZY_FETCH", "1");
         for name in SCRUBBED_ENV {
             command.env_remove(name);
         }
@@ -110,45 +137,61 @@ impl GitRunner {
             }
         })?;
 
+        // stderr is read on its own task so that stopping early on stdout
+        // can never leave Git blocked on a full stderr pipe.
+        let stderr_task = child.stderr.take().map(|stderr| {
+            tokio::spawn(async move { read_capped(Some(stderr), MAX_STDERR_BYTES, false).await.0 })
+        });
         let stdout = child.stdout.take();
-        let stderr = child.stderr.take();
+
         let finished = tokio::time::timeout(self.timeout, async {
-            tokio::join!(
-                read_capped(stdout, self.max_stdout),
-                read_capped(stderr, MAX_STDERR_BYTES),
-                child.wait()
-            )
+            let (stdout, truncated) = read_capped(stdout, limit, true).await;
+            if truncated {
+                // We have all we will use; do not let Git keep producing.
+                let _ = child.start_kill();
+            }
+            let status = child.wait().await;
+            (stdout, truncated, status)
         })
         .await;
 
-        let ((stdout, stdout_truncated), (stderr, _), status) = match finished {
-            Ok(parts) => parts,
-            Err(_elapsed) => {
-                let _ = child.start_kill();
-                let _ = child.wait().await;
-                return Err(GitError::TimedOut);
+        let Ok((stdout, truncated, status)) = finished else {
+            let _ = child.start_kill();
+            let _ = child.wait().await;
+            if let Some(task) = stderr_task {
+                task.abort();
             }
+            return Err(GitError::TimedOut);
         };
-        let status = status.map_err(|_| GitError::Failed { code: None })?;
-
-        if stdout_truncated {
-            return Err(GitError::OutputTooLarge);
+        let stderr = match stderr_task {
+            Some(task) => task.await.unwrap_or_default(),
+            None => Vec::new(),
+        };
+        if truncated {
+            return Ok((stdout, true));
         }
+
+        let status = status.map_err(|_| GitError::Failed { code: None })?;
         let code = status.code().unwrap_or(-1);
         if code == 0 || accepted.contains(&code) {
-            return Ok(stdout);
+            return Ok((stdout, false));
         }
         let stderr = String::from_utf8_lossy(&stderr);
         // Raw output can contain paths and URLs, so it is only ever logged
         // at debug level, truncated, and never shown to people.
-        tracing::debug!(code, stderr = %truncated(&stderr, 400), "git exited with an error");
+        tracing::debug!(code, stderr = %truncated_text(&stderr, 400), "git exited with an error");
         Err(classify_failure(code, &stderr))
     }
 }
 
-/// Reads to EOF, keeping at most `cap` bytes. The rest is drained and
-/// discarded so the child never blocks on a full pipe.
-async fn read_capped<R: AsyncRead + Unpin>(reader: Option<R>, cap: usize) -> (Vec<u8>, bool) {
+/// Reads to EOF, keeping at most `cap` bytes. With `stop_at_cap` it returns
+/// as soon as the cap is exceeded; otherwise the rest is drained and discarded
+/// so the child never blocks on a full pipe.
+async fn read_capped<R: AsyncRead + Unpin>(
+    reader: Option<R>,
+    cap: usize,
+    stop_at_cap: bool,
+) -> (Vec<u8>, bool) {
     let Some(mut reader) = reader else {
         return (Vec::new(), false);
     };
@@ -161,7 +204,12 @@ async fn read_capped<R: AsyncRead + Unpin>(reader: Option<R>, cap: usize) -> (Ve
             Ok(read) => {
                 let room = cap.saturating_sub(kept.len());
                 kept.extend_from_slice(&chunk[..read.min(room)]);
-                truncated |= read > room;
+                if read > room {
+                    truncated = true;
+                    if stop_at_cap {
+                        break;
+                    }
+                }
             }
         }
     }
@@ -184,7 +232,7 @@ pub(super) fn classify_failure(code: i32, stderr: &str) -> GitError {
     }
 }
 
-fn truncated(text: &str, max: usize) -> &str {
+fn truncated_text(text: &str, max: usize) -> &str {
     let mut end = text.len().min(max);
     while !text.is_char_boundary(end) {
         end -= 1;
@@ -227,18 +275,18 @@ mod tests {
 
     #[test]
     fn truncation_respects_character_boundaries() {
-        assert_eq!(truncated("héllo", 2), "h");
-        assert_eq!(truncated("abc", 10), "abc");
+        assert_eq!(truncated_text("héllo", 2), "h");
+        assert_eq!(truncated_text("abc", 10), "abc");
     }
 
     #[tokio::test]
     async fn read_capped_keeps_the_prefix_and_reports_overflow() {
         let data = vec![7_u8; 100_000];
-        let (kept, truncated) = read_capped(Some(&data[..]), 10).await;
+        let (kept, truncated) = read_capped(Some(&data[..]), 10, false).await;
         assert_eq!(kept, vec![7_u8; 10]);
         assert!(truncated);
 
-        let (kept, truncated) = read_capped(Some(&data[..5]), 10).await;
+        let (kept, truncated) = read_capped(Some(&data[..5]), 10, false).await;
         assert_eq!((kept.len(), truncated), (5, false));
     }
 }
