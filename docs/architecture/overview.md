@@ -52,6 +52,19 @@ See [ADR 0006](../decisions/0006-git-adapter-and-discovery.md). `GitClient`
 (async port) is implemented by `GitCli`; `RepositoryScanner` (blocking port)
 by `FsScanner`. `DiscoveryService` orchestrates both with the stores.
 
+## History and the commit graph
+
+See [ADR 0008](../decisions/0008-history-reading-and-graph-layout.md).
+`GitHistory` (async port) is implemented by `GitCli`; `HistoryService` pages
+and validates; `CommitGraph`/`GraphLayout` in the domain turn commits into
+drawable rows.
+
+## Git Explorer UI
+
+See [ADR 0009](../decisions/0009-git-explorer-ui.md). `CommitList` is a
+virtualised drawing surface; what it draws is decided by pure, tested
+modules (`geometry`, `palette`, `text`).
+
 ## Live status
 
 See [ADR 0007](../decisions/0007-discovery-and-status-ux.md). `StatusService`
