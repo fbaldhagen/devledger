@@ -1,6 +1,8 @@
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use devledger_application::AppServices;
+use devledger_domain::repositories::LocalCheckoutId;
 use gtk4 as gtk;
 use gtk4::prelude::*;
 use gtk4::{gio, glib};
@@ -8,11 +10,12 @@ use gtk4::{gio, glib};
 use crate::bridge::BackgroundRunner;
 use crate::components::{Banner, first_available};
 use crate::context::UiContext;
+use crate::explorer::ExplorerView;
 use crate::navigation::Section;
 use crate::scan::ScanController;
 use crate::views::{ProjectsView, RepositoriesView, SettingsView, placeholder};
 
-const DEFAULT_WINDOW_SIZE: (i32, i32) = (1280, 800);
+const DEFAULT_WINDOW_SIZE: (i32, i32) = (1400, 820);
 const SIDEBAR_WIDTH: i32 = 210;
 const START_SECTION: Section = Section::Projects;
 
@@ -27,7 +30,19 @@ pub fn build(
 
     let projects = ProjectsView::new(&ctx);
     let scan = ScanController::new(ctx.clone());
-    let repositories = RepositoriesView::new(&ctx, &scan);
+    let explorer = Rc::new(ExplorerView::new(&ctx));
+    // Filled in once the sidebar exists; lets other views jump to a section.
+    let sidebar_slot: Rc<RefCell<Option<gtk::ListBox>>> = Rc::new(RefCell::new(None));
+    let open_in_explorer: Rc<dyn Fn(LocalCheckoutId)> = Rc::new({
+        let (explorer, sidebar_slot) = (Rc::clone(&explorer), Rc::clone(&sidebar_slot));
+        move |id| {
+            explorer.prefer_checkout(id);
+            if let Some(sidebar) = sidebar_slot.borrow().as_ref() {
+                select_section(sidebar, Section::GitExplorer);
+            }
+        }
+    });
+    let repositories = RepositoriesView::new(&ctx, &scan, open_in_explorer);
     let settings = SettingsView::new(&ctx, &scan);
 
     let pages = gtk::Stack::builder().hexpand(true).vexpand(true).build();
@@ -36,21 +51,25 @@ pub fn build(
             Section::Projects => projects.widget().clone().upcast(),
             Section::Repositories => repositories.widget().clone().upcast(),
             Section::Settings => settings.widget().clone().upcast(),
+            Section::GitExplorer => explorer.widget().clone().upcast(),
             other => placeholder(other),
         };
         pages.add_named(&page, Some(section.id()));
     }
 
     // Single path for showing a section, used by the sidebar, shortcuts and refresh.
-    let enter_section: Rc<dyn Fn(Section)> = Rc::new({
+    let enter_section: Rc<dyn Fn(Section, bool)> = Rc::new({
         let pages = pages.clone();
-        move |section| {
+        move |section, force| {
             pages.set_visible_child_name(section.id());
             // Data is refreshed every time a section is entered.
             match section {
                 Section::Projects => projects.reload(),
                 Section::Repositories => repositories.reload(),
                 Section::Settings => settings.reload(),
+                // Re-reading a repository is heavier, so only on request.
+                Section::GitExplorer if force => explorer.refresh(),
+                Section::GitExplorer => explorer.reload(),
                 _ => {}
             }
         }
@@ -61,7 +80,7 @@ pub fn build(
         let enter_section = Rc::clone(&enter_section);
         move |_, row| {
             if let Some(section) = row.and_then(section_of_row) {
-                enter_section(section);
+                enter_section(section, false);
             }
         }
     });
@@ -94,6 +113,7 @@ pub fn build(
         .child(&layout)
         .build();
 
+    *sidebar_slot.borrow_mut() = Some(sidebar.clone());
     register_actions(app, &window, &sidebar, &enter_section);
     select_section(&sidebar, START_SECTION);
     scan_on_launch_if_enabled(&ctx, &scan);
@@ -149,7 +169,7 @@ fn register_actions(
     app: &gtk::Application,
     window: &gtk::ApplicationWindow,
     sidebar: &gtk::ListBox,
-    enter_section: &Rc<dyn Fn(Section)>,
+    enter_section: &Rc<dyn Fn(Section, bool)>,
 ) {
     let goto = gio::ActionEntry::<gtk::ApplicationWindow>::builder("goto")
         .parameter_type(Some(glib::VariantTy::STRING))
@@ -172,7 +192,7 @@ fn register_actions(
             let enter_section = Rc::clone(enter_section);
             move |_, _, _| {
                 if let Some(section) = sidebar.selected_row().as_ref().and_then(section_of_row) {
-                    enter_section(section);
+                    enter_section(section, true);
                 }
             }
         })

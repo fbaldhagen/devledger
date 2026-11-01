@@ -18,6 +18,7 @@ pub mod bridge;
 mod components;
 mod context;
 mod errors;
+mod explorer;
 mod format;
 mod navigation;
 mod scan;

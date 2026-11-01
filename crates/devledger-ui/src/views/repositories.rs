@@ -37,6 +37,7 @@ pub struct RepositoriesView {
 struct Inner {
     ctx: UiContext,
     scan: ScanController,
+    on_open: Rc<dyn Fn(LocalCheckoutId)>,
     anchor: gtk::Paned,
     list: Rc<MasterList<Repository>>,
     pane: DetailPane,
@@ -51,7 +52,11 @@ struct Inner {
 }
 
 impl RepositoriesView {
-    pub fn new(ctx: &UiContext, scan: &ScanController) -> Self {
+    pub fn new(
+        ctx: &UiContext,
+        scan: &ScanController,
+        on_open: Rc<dyn Fn(LocalCheckoutId)>,
+    ) -> Self {
         let list = MasterList::new(MasterListConfig {
             row: repository_row,
             search_text: repository_search_text,
@@ -75,6 +80,7 @@ impl RepositoriesView {
         let inner = Rc::new(Inner {
             ctx: ctx.clone(),
             scan: scan.clone(),
+            on_open,
             anchor: paned.clone(),
             list,
             pane,
@@ -379,6 +385,16 @@ impl Inner {
 
         let header = gtk::Box::builder().spacing(8).build();
         header.append(&path);
+        let open = gtk::Button::builder()
+            .label("Open in Explorer")
+            .valign(gtk::Align::Center)
+            .tooltip_text("Browse this checkout's history in the Git Explorer")
+            .build();
+        open.connect_clicked({
+            let (on_open, id) = (Rc::clone(&self.on_open), checkout.id);
+            move |_| on_open(id)
+        });
+        header.append(&open);
         header.append(&remove);
 
         let row = gtk::Box::builder()
