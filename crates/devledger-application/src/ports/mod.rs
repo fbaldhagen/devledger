@@ -8,7 +8,7 @@ mod store;
 
 pub use clock::Clock;
 pub use git::{BoxFuture, GitClient, GitError, GitResult};
-pub use history::{GitHistory, HistorySelection, LogRequest, ParentChoice};
+pub use history::{GitHistory, HistorySelection, LogRequest, MAX_LOG_REQUEST, ParentChoice};
 pub use scanner::{
     CheckoutState, RepositoryScanner, ScanIssue, ScanIssueKind, ScanReport, ScanRequest,
 };

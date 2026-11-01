@@ -908,3 +908,67 @@ async fn signature_verification_is_never_invoked_while_reading_history() {
     git(dir.path(), &["log", "-1"]);
     assert!(marker.exists(), "control: the setup really triggers gpg");
 }
+
+// ------------------------------------------------- paging end to end
+
+/// Regression: with more commits than the largest page, the service must report
+/// that more history exists (the probe commit must not be clipped by the adapter).
+#[tokio::test]
+async fn a_full_maximum_page_reports_that_more_history_exists() {
+    use std::fmt::Write as _;
+    use std::io::Write as _;
+
+    use devledger_application::history::{HistoryService, MAX_PAGE_SIZE};
+
+    let dir = tempfile::tempdir().unwrap();
+    init_repo(dir.path());
+    let total = MAX_PAGE_SIZE + 200;
+    let mut stream = String::new();
+    for n in 1..=total {
+        let body = format!("commit {n}");
+        writeln!(
+            stream,
+            "commit refs/heads/main\nmark :{n}\ncommitter T <t@e.invalid> {} +0000\ndata {}\n{body}",
+            1_600_000_000 + n,
+            body.len()
+        )
+        .unwrap();
+        if n > 1 {
+            writeln!(stream, "from :{}", n - 1).unwrap();
+        }
+        stream.push_str("M 100644 inline f\ndata 2\nx\n\n");
+    }
+    let mut child = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir.path())
+        .args(["fast-import", "--quiet"])
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(stream.as_bytes())
+        .unwrap();
+    assert!(child.wait().unwrap().success());
+
+    let service = HistoryService::new(std::sync::Arc::new(cli()));
+    let selection = HistorySelection::AllRefs {
+        include_head: false,
+    };
+
+    let first = service
+        .page(dir.path(), selection.clone(), 0, MAX_PAGE_SIZE)
+        .await
+        .unwrap();
+    assert_eq!(first.commits.len(), MAX_PAGE_SIZE);
+    assert!(first.has_more, "200 commits remain after a full page");
+
+    let rest = service
+        .page(dir.path(), selection, MAX_PAGE_SIZE, MAX_PAGE_SIZE)
+        .await
+        .unwrap();
+    assert_eq!(rest.commits.len(), 200);
+    assert!(!rest.has_more);
+}

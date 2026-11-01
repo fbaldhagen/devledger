@@ -7,6 +7,12 @@ use devledger_domain::git::{
 
 use super::{BoxFuture, GitResult};
 
+/// The most commits any single `log` request may ask for. Adapters must honour
+/// at least this many; the history service never asks for more. It exceeds the
+/// largest page by one because the service requests one extra commit to learn
+/// whether more history exists.
+pub const MAX_LOG_REQUEST: usize = 10_000;
+
 /// Which commits a history listing covers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HistorySelection {

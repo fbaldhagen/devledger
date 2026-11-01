@@ -9,7 +9,9 @@ use devledger_domain::git::{
 };
 
 use crate::error::ApplicationResult;
-use crate::ports::{GitError, GitHistory, HistorySelection, LogRequest, ParentChoice};
+use crate::ports::{
+    GitError, GitHistory, HistorySelection, LogRequest, MAX_LOG_REQUEST, ParentChoice,
+};
 
 /// Commits fetched per page when Git answers quickly. Large enough to feel
 /// instant, small enough that a page is parsed and laid out in milliseconds.
@@ -17,6 +19,10 @@ pub const PAGE_SIZE: usize = 500;
 
 /// Upper bound for adaptive paging (and the adapter's own hard cap).
 pub const MAX_PAGE_SIZE: usize = 5_000;
+
+// A full page plus the one-commit "is there more?" probe must be a legal
+// request, or the last full page would be mistaken for the end of history.
+const _: () = assert!(MAX_PAGE_SIZE < MAX_LOG_REQUEST);
 
 /// A page slower than this suggests Git is re-walking history (no
 /// commit-graph file); the next page is made larger to amortise the walk.

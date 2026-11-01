@@ -4,7 +4,8 @@ use std::ffi::OsString;
 use std::path::Path;
 
 use devledger_application::ports::{
-    BoxFuture, GitError, GitHistory, GitResult, HistorySelection, LogRequest, ParentChoice,
+    BoxFuture, GitError, GitHistory, GitResult, HistorySelection, LogRequest, MAX_LOG_REQUEST,
+    ParentChoice,
 };
 use devledger_domain::git::{
     BranchComparison, CommitDetails, CommitId, CommitSummary, DiffSource, FileChange, FileDiff,
@@ -21,8 +22,6 @@ use super::history_parse::{
 const MAX_FILES: usize = 3_000;
 /// Largest diff read for one file.
 const MAX_DIFF_BYTES: usize = 2 * 1024 * 1024;
-/// Hard cap on a single page of history, whatever the caller asks for.
-const MAX_LOG_LIMIT: usize = 5_000;
 
 impl GitHistory for GitCli {
     fn refs<'a>(&'a self, repo: &'a Path) -> BoxFuture<'a, GitResult<Vec<GitRef>>> {
@@ -243,7 +242,7 @@ impl GitCli {
             "--no-color".into(),
             format!("--format={LOG_FORMAT}"),
             format!("--skip={}", request.skip),
-            format!("--max-count={}", request.limit.min(MAX_LOG_LIMIT)),
+            format!("--max-count={}", request.limit.min(MAX_LOG_REQUEST)),
         ];
         match &request.selection {
             HistorySelection::AllRefs { include_head } => {
