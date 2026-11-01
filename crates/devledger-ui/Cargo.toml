@@ -10,6 +10,7 @@ publish.workspace = true
 devledger-application.workspace = true
 devledger-domain.workspace = true
 gtk4.workspace = true
+pangocairo.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 
