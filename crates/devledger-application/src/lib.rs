@@ -9,9 +9,11 @@
 //! coordinates Git processes; it relies on Tokio primitives only
 //! (`spawn_blocking`, `Semaphore`, `JoinSet`), never on I/O (ADR 0006).
 
+mod blocking;
 pub mod cancel;
 pub mod discovery;
 pub mod error;
+pub mod github;
 pub mod history;
 pub mod ports;
 pub mod preferences;

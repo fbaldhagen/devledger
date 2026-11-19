@@ -1,4 +1,5 @@
 use crate::discovery::DiscoveryService;
+use crate::github::GitHubAccountService;
 use crate::history::HistoryService;
 use crate::preferences::PreferencesService;
 use crate::projects::ProjectService;
@@ -15,5 +16,6 @@ pub struct AppServices {
     pub discovery: DiscoveryService,
     pub status: StatusService,
     pub history: HistoryService,
+    pub github: GitHubAccountService,
     pub preferences: PreferencesService,
 }

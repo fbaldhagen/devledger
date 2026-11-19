@@ -1,13 +1,21 @@
 //! Interfaces implemented by the infrastructure layer.
 
 mod clock;
+mod credentials;
 mod git;
+mod github_auth;
 mod history;
 mod scanner;
 mod store;
 
 pub use clock::Clock;
+pub use credentials::{
+    CredentialError, CredentialResult, CredentialStore, EmptyToken, SecretToken, StorageKind,
+};
 pub use git::{BoxFuture, GitClient, GitError, GitResult};
+pub use github_auth::{
+    DeviceCode, DevicePoll, GitHubAccountInfo, GitHubAuthApi, GitHubError, GitHubResult,
+};
 pub use history::{GitHistory, HistorySelection, LogRequest, MAX_LOG_REQUEST, ParentChoice};
 pub use scanner::{
     CheckoutState, RepositoryScanner, ScanIssue, ScanIssueKind, ScanReport, ScanRequest,

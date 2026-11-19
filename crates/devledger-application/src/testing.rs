@@ -1,6 +1,6 @@
 //! In-memory fakes for application-layer tests.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
@@ -19,10 +19,11 @@ use devledger_domain::repositories::{
 
 use crate::cancel::CancelToken;
 use crate::ports::{
-    ArchiveFilter, BoxFuture, CheckoutState, CheckoutStore, Clock, DiscoverySettingsStore,
-    GitClient, GitError, GitHistory, GitResult, LogRequest, ParentChoice, PreferencesStore,
-    ProjectLinkStore, ProjectStore, RepositoryScanner, RepositoryStore, ScanReport, ScanRequest,
-    StoreError, StoreResult,
+    ArchiveFilter, BoxFuture, CheckoutState, CheckoutStore, Clock, CredentialError,
+    CredentialResult, CredentialStore, DeviceCode, DevicePoll, DiscoverySettingsStore, GitClient,
+    GitError, GitHistory, GitHubAccountInfo, GitHubAuthApi, GitHubError, GitHubResult, GitResult,
+    LogRequest, ParentChoice, PreferencesStore, ProjectLinkStore, ProjectStore, RepositoryScanner,
+    RepositoryStore, ScanReport, ScanRequest, SecretToken, StorageKind, StoreError, StoreResult,
 };
 
 /// A clock that advances by one millisecond on every read.
@@ -617,6 +618,140 @@ impl GitHistory for FakeHistory {
                 left_only: 0,
                 right_only: 0,
             })
+        })
+    }
+}
+
+/// Credential store double with switchable failure.
+#[derive(Debug)]
+pub struct FakeCredentials {
+    kind: StorageKind,
+    secrets: Mutex<HashMap<String, SecretToken>>,
+    pub fail_saving: std::sync::atomic::AtomicBool,
+}
+
+impl FakeCredentials {
+    pub fn new(kind: StorageKind) -> Self {
+        Self {
+            kind,
+            secrets: Mutex::default(),
+            fail_saving: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+
+    pub fn stored(&self, account: &str) -> Option<SecretToken> {
+        self.secrets.lock().unwrap().get(account).cloned()
+    }
+}
+
+impl CredentialStore for FakeCredentials {
+    fn kind(&self) -> StorageKind {
+        self.kind
+    }
+
+    fn save(&self, account: &str, token: &SecretToken) -> CredentialResult<()> {
+        if self.fail_saving.load(Ordering::SeqCst) {
+            return Err(CredentialError::Unavailable);
+        }
+        self.secrets
+            .lock()
+            .unwrap()
+            .insert(account.to_owned(), token.clone());
+        Ok(())
+    }
+
+    fn load(&self, account: &str) -> CredentialResult<Option<SecretToken>> {
+        Ok(self.secrets.lock().unwrap().get(account).cloned())
+    }
+
+    fn delete(&self, account: &str) -> CredentialResult<()> {
+        self.secrets.lock().unwrap().remove(account);
+        Ok(())
+    }
+}
+
+/// GitHub auth double: scripted device-code polls and known tokens.
+#[derive(Debug)]
+pub struct FakeGitHub {
+    pub available: bool,
+    pub device: Mutex<GitHubResult<DeviceCode>>,
+    pub polls: Mutex<VecDeque<GitHubResult<DevicePoll>>>,
+    pub poll_times: Mutex<Vec<tokio::time::Instant>>,
+    pub accounts: Mutex<HashMap<String, GitHubResult<GitHubAccountInfo>>>,
+}
+
+impl FakeGitHub {
+    pub fn new() -> Self {
+        let device = DeviceCode {
+            device_code: SecretToken::new("device-secret").unwrap(),
+            user_code: "ABCD-1234".to_owned(),
+            verification_uri: "https://github.com/login/device".to_owned(),
+            expires_in: Duration::from_secs(900),
+            interval: Duration::from_secs(5),
+        };
+        Self {
+            available: true,
+            device: Mutex::new(Ok(device)),
+            polls: Mutex::default(),
+            poll_times: Mutex::default(),
+            accounts: Mutex::default(),
+        }
+    }
+
+    pub fn knows_token(self, token: &str, login: &str) -> Self {
+        self.accounts.lock().unwrap().insert(
+            token.to_owned(),
+            Ok(GitHubAccountInfo {
+                login: login.to_owned(),
+                id: 7,
+            }),
+        );
+        self
+    }
+
+    pub fn script(self, polls: Vec<GitHubResult<DevicePoll>>) -> Self {
+        *self.polls.lock().unwrap() = polls.into();
+        self
+    }
+}
+
+impl GitHubAuthApi for FakeGitHub {
+    fn device_flow_available(&self) -> bool {
+        self.available
+    }
+
+    fn request_device_code(&self) -> BoxFuture<'_, GitHubResult<DeviceCode>> {
+        Box::pin(async move { self.device.lock().unwrap().clone() })
+    }
+
+    fn poll_device_code<'a>(
+        &'a self,
+        _code: &'a DeviceCode,
+    ) -> BoxFuture<'a, GitHubResult<DevicePoll>> {
+        Box::pin(async move {
+            self.poll_times
+                .lock()
+                .unwrap()
+                .push(tokio::time::Instant::now());
+            self.polls
+                .lock()
+                .unwrap()
+                .pop_front()
+                .unwrap_or(Ok(DevicePoll::Pending))
+        })
+    }
+
+    fn account<'a>(
+        &'a self,
+        token: &'a SecretToken,
+    ) -> BoxFuture<'a, GitHubResult<GitHubAccountInfo>> {
+        Box::pin(async move {
+            self.accounts
+                .lock()
+                .unwrap()
+                .get(token.expose())
+                .cloned()
+                .unwrap_or(Err(GitHubError::Unauthorized))
         })
     }
 }

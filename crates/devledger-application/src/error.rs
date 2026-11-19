@@ -1,7 +1,7 @@
 use devledger_domain::common::NameError;
 use devledger_domain::common::PathError;
 
-use crate::ports::{GitError, StoreError};
+use crate::ports::{CredentialError, EmptyToken, GitError, GitHubError, StoreError};
 
 /// Convenience alias used by application-layer operations.
 pub type ApplicationResult<T> = Result<T, ApplicationError>;
@@ -20,6 +20,22 @@ pub enum ApplicationError {
     /// The caller supplied a path that cannot be used.
     #[error("invalid path: {0}")]
     InvalidPath(#[from] PathError),
+
+    /// GitHub could not do what was asked.
+    #[error(transparent)]
+    GitHub(#[from] GitHubError),
+
+    /// The system keyring could not be used.
+    #[error(transparent)]
+    Credentials(#[from] CredentialError),
+
+    /// The person pasted something that cannot be a token.
+    #[error("the token is empty")]
+    EmptyToken(#[from] EmptyToken),
+
+    /// The person cancelled an operation.
+    #[error("cancelled")]
+    Cancelled,
 
     /// Git could not do what was asked.
     #[error(transparent)]

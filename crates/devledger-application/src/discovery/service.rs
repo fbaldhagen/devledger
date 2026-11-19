@@ -14,6 +14,7 @@ use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 
 use super::naming::name_from_path;
+use crate::blocking::blocking;
 use crate::cancel::CancelToken;
 use crate::error::{ApplicationError, ApplicationResult};
 use crate::ports::{
@@ -399,16 +400,4 @@ fn new_repository(path: &Path, github: Option<&GitHubRef>, now: Timestamp) -> Re
         }
         None => Repository::new_local(name_from_path(path), "", now),
     }
-}
-
-/// Runs blocking work on Tokio's blocking pool.
-async fn blocking<T: Send + 'static>(
-    work: impl FnOnce() -> T + Send + 'static,
-) -> ApplicationResult<T> {
-    tokio::task::spawn_blocking(work)
-        .await
-        .map_err(|error| ApplicationError::Unavailable {
-            resource: "background task",
-            source: Box::new(error),
-        })
 }
