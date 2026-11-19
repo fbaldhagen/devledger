@@ -12,6 +12,10 @@ pub enum FieldKind {
     /// A drop-down of the given labels. The submitted value is the selected
     /// index (as text), because labels need not be unique.
     Choice(Vec<String>),
+    /// A masked single-line field, for secrets such as access tokens.
+    Password,
+    /// A read-only explanatory line. It takes no input and submits an empty value.
+    Hint,
 }
 
 /// One labelled input in a [`FormSpec`].
@@ -38,6 +42,25 @@ impl FieldSpec {
             label,
             kind: FieldKind::MultiLine,
             initial: initial.into(),
+        }
+    }
+
+    #[must_use]
+    pub fn password(label: &'static str) -> Self {
+        Self {
+            label,
+            kind: FieldKind::Password,
+            initial: String::new(),
+        }
+    }
+
+    /// Explanatory text shown in the form (the label is the text).
+    #[must_use]
+    pub fn hint(text: &'static str) -> Self {
+        Self {
+            label: text,
+            kind: FieldKind::Hint,
+            initial: String::new(),
         }
     }
 
@@ -88,6 +111,8 @@ enum Input {
     Text(gtk::Entry),
     Area(gtk::TextView),
     Choice(gtk::DropDown),
+    Password(gtk::PasswordEntry),
+    Hint,
 }
 
 impl Input {
@@ -101,6 +126,8 @@ impl Input {
                     .to_string()
             }
             Self::Choice(drop_down) => drop_down.selected().to_string(),
+            Self::Password(entry) => entry.text().to_string(),
+            Self::Hint => String::new(),
         }
     }
 }
@@ -186,10 +213,33 @@ pub fn present_form(
 }
 
 fn append_field(content: &gtk::Box, field: &FieldSpec) -> Input {
+    if matches!(field.kind, FieldKind::Hint) {
+        content.append(
+            &gtk::Label::builder()
+                .label(field.label)
+                .xalign(0.0)
+                .wrap(true)
+                .max_width_chars(52)
+                .css_classes(["dim-label"])
+                .build(),
+        );
+        return Input::Hint;
+    }
     let label = gtk::Label::builder().label(field.label).xalign(0.0).build();
     content.append(&label);
 
     match &field.kind {
+        FieldKind::Password => {
+            let entry = gtk::PasswordEntry::builder()
+                .show_peek_icon(true)
+                .activates_default(true)
+                .hexpand(true)
+                .build();
+            entry.update_property(&[gtk::accessible::Property::Label(field.label)]);
+            content.append(&entry);
+            Input::Password(entry)
+        }
+        FieldKind::Hint => Input::Hint,
         FieldKind::SingleLine => {
             let entry = gtk::Entry::builder()
                 .text(field.initial.as_str())

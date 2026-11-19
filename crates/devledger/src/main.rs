@@ -5,15 +5,18 @@ use std::sync::Arc;
 
 use devledger_application::AppServices;
 use devledger_application::discovery::{DiscoveryConfig, DiscoveryService};
+use devledger_application::github::GitHubAccountService;
 use devledger_application::history::HistoryService;
-use devledger_application::ports::Clock;
+use devledger_application::ports::{Clock, GitHubAuthApi};
 use devledger_application::preferences::PreferencesService;
 use devledger_application::projects::ProjectService;
 use devledger_application::repositories::RepositoryService;
 use devledger_application::status::StatusService;
 use devledger_infrastructure::clock::SystemClock;
+use devledger_infrastructure::credentials;
 use devledger_infrastructure::discovery::FsScanner;
 use devledger_infrastructure::git::{GitCli, GitCliConfig};
+use devledger_infrastructure::github::{GitHubAuthClient, GitHubEndpoints, UnavailableGitHub};
 use devledger_infrastructure::logging;
 use devledger_infrastructure::paths::AppDirs;
 use devledger_infrastructure::persistence::SqliteStore;
@@ -24,6 +27,47 @@ const BACKGROUND_WORKER_THREADS: usize = 4;
 
 /// Repositories whose live status is read at the same time.
 const STATUS_CONCURRENCY: usize = 4;
+
+/// Service name under which secrets are filed in the system keyring.
+const KEYRING_SERVICE: &str = "devledger";
+
+/// Public identifier of the GitHub App DevLedger signs in through. It is not
+/// a secret. Set `DEVLEDGER_GITHUB_CLIENT_ID` at run time, or at build time to
+/// bake it into a release build. Without one, signing in with an access
+/// token still works.
+fn github_client_id() -> Option<String> {
+    std::env::var("DEVLEDGER_GITHUB_CLIENT_ID")
+        .ok()
+        .or_else(|| option_env!("DEVLEDGER_GITHUB_CLIENT_ID").map(str::to_owned))
+        .filter(|id| !id.trim().is_empty())
+}
+
+/// GitHub's addresses. `DEVLEDGER_GITHUB_WEB_URL` and `DEVLEDGER_GITHUB_API_URL`
+/// override them (for GitHub Enterprise or testing); they must use https, or
+/// http on localhost.
+fn github_endpoints() -> GitHubEndpoints {
+    match (
+        std::env::var("DEVLEDGER_GITHUB_WEB_URL"),
+        std::env::var("DEVLEDGER_GITHUB_API_URL"),
+    ) {
+        (Ok(web), Ok(api)) => GitHubEndpoints::custom(&web, &api).unwrap_or_else(|error| {
+            tracing::error!(%error, "ignoring invalid GitHub address overrides");
+            GitHubEndpoints::production()
+        }),
+        _ => GitHubEndpoints::production(),
+    }
+}
+
+fn github_api() -> Arc<dyn GitHubAuthApi> {
+    let scope = std::env::var("DEVLEDGER_GITHUB_SCOPE").ok();
+    match GitHubAuthClient::new(github_endpoints(), github_client_id(), scope) {
+        Ok(client) => Arc::new(client),
+        Err(error) => {
+            tracing::error!(%error, "could not set up the GitHub client; GitHub features are off");
+            Arc::new(UnavailableGitHub)
+        }
+    }
+}
 
 fn main() -> ExitCode {
     if let Err(error) = logging::init() {
@@ -71,6 +115,16 @@ fn main() -> ExitCode {
         Err(error) => tracing::warn!(%error, "Git features will be unavailable"),
     }
 
+    // Probing the keyring talks to D-Bus, so do it off the main thread.
+    let secrets = runtime
+        .block_on(async {
+            tokio::task::spawn_blocking(|| credentials::best_available(KEYRING_SERVICE)).await
+        })
+        .unwrap_or_else(|error| {
+            tracing::error!(%error, "keyring probe failed; keeping secrets in memory only");
+            Arc::new(credentials::SessionStore::default())
+        });
+
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
     let scanner = Arc::new(FsScanner::default());
     let services = AppServices {
@@ -87,7 +141,8 @@ fn main() -> ExitCode {
         ),
         status: StatusService::new(git.clone(), scanner, clock, STATUS_CONCURRENCY),
         history: HistoryService::new(git),
-        preferences: PreferencesService::new(store),
+        preferences: PreferencesService::new(store.clone()),
+        github: GitHubAccountService::new(github_api(), secrets, store),
     };
 
     devledger_ui::run(runtime.handle().clone(), services)

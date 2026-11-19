@@ -7,6 +7,7 @@ use gtk4 as gtk;
 use gtk4::gio;
 use gtk4::prelude::*;
 
+use super::github_section::GitHubSection;
 use super::{clear_list, heading, parent_window};
 use crate::components::PathList;
 use crate::context::UiContext;
@@ -23,6 +24,7 @@ struct Loaded {
 /// The "Settings" section: where DevLedger looks for repositories.
 pub struct SettingsView {
     page: gtk::ScrolledWindow,
+    github: GitHubSection,
     inner: Rc<Inner>,
 }
 
@@ -87,6 +89,9 @@ impl SettingsView {
                 .css_classes(["title-2"])
                 .build(),
         );
+        let github = GitHubSection::new(ctx);
+        content.append(github.widget());
+        content.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
         content.append(&heading("Repository discovery"));
         content.append(&dim(
             "DevLedger looks for Git repositories only inside these folders. \
@@ -137,7 +142,11 @@ impl SettingsView {
             issues_frame,
         });
         Inner::wire(&inner, &add_root, &add_exclusion);
-        Self { page, inner }
+        Self {
+            page,
+            github,
+            inner,
+        }
     }
 
     pub fn widget(&self) -> &gtk::ScrolledWindow {
@@ -146,6 +155,7 @@ impl SettingsView {
 
     pub fn reload(&self) {
         self.inner.reload();
+        self.github.reload();
     }
 }
 

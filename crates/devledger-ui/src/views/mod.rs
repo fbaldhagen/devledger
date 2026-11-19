@@ -1,5 +1,6 @@
 //! The content views behind each navigation section.
 
+mod github_section;
 mod placeholder;
 mod projects;
 mod repositories;
