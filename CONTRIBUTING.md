@@ -51,6 +51,18 @@ cargo test --release -p devledger-infrastructure --test discovery_perf -- --igno
 cargo test --release -p devledger-infrastructure --test history_perf -- --ignored --nocapture   # 120k commits
 ```
 
+## Testing the keyring
+
+The real Secret Service round trip is an ignored test. In a headless session:
+
+```sh
+mkdir -p ~/.local/share/keyrings && echo -n login > ~/.local/share/keyrings/default
+dbus-run-session -- sh -c 'echo -n pw | gnome-keyring-daemon --unlock --components=secrets -f & \
+  sleep 3; cargo test -p devledger-infrastructure --test credentials -- --include-ignored'
+```
+
+GitHub tests use a local mock server and never contact github.com.
+
 ## Trying the UI without a desktop session
 
 CI and agents have no display. A virtual X server is enough for a smoke test:

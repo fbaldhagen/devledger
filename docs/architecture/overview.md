@@ -59,6 +59,12 @@ See [ADR 0008](../decisions/0008-history-reading-and-graph-layout.md).
 and validates; `CommitGraph`/`GraphLayout` in the domain turn commits into
 drawable rows.
 
+## Credentials and GitHub
+
+See [ADR 0010](../decisions/0010-credentials-and-github-sign-in.md).
+`CredentialStore` (keyring or memory-only) and `GitHubAuthApi` (HTTPS client)
+are application ports; `GitHubAccountService` verifies tokens before storing them.
+
 ## Git Explorer UI
 
 See [ADR 0009](../decisions/0009-git-explorer-ui.md). `CommitList` is a
