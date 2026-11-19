@@ -26,15 +26,20 @@ devledger-ui = { path = "crates/devledger-ui" }
 
 # External crates (versions are constrained to a compatible minor line)
 directories = "5"
+keyring = { version = "3", default-features = false, features = ["async-secret-service", "tokio", "crypto-rust"] }
 gtk4 = { version = "0.9", features = ["v4_14"] }
 rusqlite = { version = "0.37", features = ["bundled"] }
 pangocairo = "0.20"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 thiserror = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
 tempfile = "3"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 uuid = { version = "1", features = ["v7"] }
+zeroize = "1"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

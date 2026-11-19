@@ -1,0 +1,4 @@
+# Prefer dependency versions that build on the workspace's minimum supported
+# Rust version (`rust-version` in Cargo.toml) when resolving or updating.
+[resolver]
+incompatible-rust-versions = "fallback"

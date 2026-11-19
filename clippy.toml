@@ -1,2 +1,2 @@
 msrv = "1.85"
-doc-valid-idents = ["DevLedger", "SQLite", "GitHub", "GTK", "GLib", "Tokio", ".."]
+doc-valid-idents = ["DevLedger", "SQLite", "GitHub", "GTK", "GLib", "Tokio", "KWallet", "KeePassXC", ".."]
