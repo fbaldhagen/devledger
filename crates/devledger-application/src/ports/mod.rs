@@ -3,6 +3,7 @@
 mod clock;
 mod credentials;
 mod git;
+mod github_api;
 mod github_auth;
 mod history;
 mod scanner;
@@ -13,6 +14,9 @@ pub use credentials::{
     CredentialError, CredentialResult, CredentialStore, EmptyToken, SecretToken, StorageKind,
 };
 pub use git::{BoxFuture, GitClient, GitError, GitResult};
+pub use github_api::{
+    GitHubApi, ListingPage, ListingStatus, RateLimit, RemoteRepositoryInfo, RepositoryListing,
+};
 pub use github_auth::{
     DeviceCode, DevicePoll, GitHubAccountInfo, GitHubAuthApi, GitHubError, GitHubResult,
 };
