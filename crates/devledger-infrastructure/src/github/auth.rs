@@ -1,18 +1,17 @@
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use devledger_application::ports::{
-    BoxFuture, DeviceCode, DevicePoll, GitHubAccountInfo, GitHubAuthApi, GitHubError, GitHubResult,
-    SecretToken,
+    BoxFuture, DeviceCode, DevicePoll, GitHubAccountInfo, GitHubApi, GitHubAuthApi, GitHubError,
+    GitHubResult, ListingPage, RepositoryListing, SecretToken,
 };
-use reqwest::header::{ACCEPT, AUTHORIZATION, RETRY_AFTER};
-use reqwest::redirect::Policy;
+use reqwest::header::{ACCEPT, AUTHORIZATION};
 use reqwest::{Client, Response, StatusCode};
 use serde::de::DeserializeOwned;
 
 use super::endpoints::GitHubEndpoints;
+use super::http::{API_VERSION, build_client, network_error, rate_limit_or_rejection, read_capped};
 use super::wire::{DeviceCodeBody, TokenBody, UserBody};
 
-const API_VERSION: &str = "2022-11-28";
 const MAX_BODY_BYTES: usize = 1024 * 1024;
 const DEVICE_GRANT: &str = "urn:ietf:params:oauth:grant-type:device_code";
 /// GitHub's documented default when `slow_down` carries no interval.
@@ -42,12 +41,7 @@ impl GitHubAuthClient {
         client_id: Option<String>,
         scope: Option<String>,
     ) -> Result<Self, reqwest::Error> {
-        let http = Client::builder()
-            .user_agent(concat!("DevLedger/", env!("CARGO_PKG_VERSION")))
-            .connect_timeout(Duration::from_secs(10))
-            .timeout(Duration::from_secs(20))
-            .redirect(Policy::none())
-            .build()?;
+        let http = build_client(Duration::from_secs(20))?;
         Ok(Self {
             http,
             endpoints,
@@ -157,7 +151,11 @@ impl GitHubAuthClient {
         match response.status() {
             StatusCode::UNAUTHORIZED => return Err(GitHubError::Unauthorized),
             StatusCode::FORBIDDEN | StatusCode::TOO_MANY_REQUESTS => {
-                return Err(rate_limit_or_rejection(&response));
+                return Err(rate_limit_or_rejection(
+                    response.status(),
+                    response.headers(),
+                    &[],
+                ));
             }
             status if !status.is_success() => return Err(GitHubError::Rejected(status.as_u16())),
             _ => {}
@@ -194,50 +192,11 @@ impl GitHubAuthApi for GitHubAuthClient {
     }
 }
 
-fn network_error(error: &reqwest::Error) -> GitHubError {
-    // The error describes the failure kind, not request contents; still only
-    // logged at debug level.
-    tracing::debug!(%error, "GitHub request failed");
-    GitHubError::Network
-}
-
-/// A 403/429 is a rate limit when GitHub says so; otherwise a plain refusal.
-fn rate_limit_or_rejection(response: &Response) -> GitHubError {
-    let headers = response.headers();
-    let number = |name: &str| headers.get(name)?.to_str().ok()?.trim().parse::<u64>().ok();
-
-    let retry_after = number(RETRY_AFTER.as_str())
-        .map(Duration::from_secs)
-        .or_else(|| {
-            let reset = number("x-ratelimit-reset")?;
-            let now = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs();
-            Some(Duration::from_secs(reset.saturating_sub(now)))
-        });
-    let limited = response.status() == StatusCode::TOO_MANY_REQUESTS
-        || number("x-ratelimit-remaining") == Some(0)
-        || headers.contains_key(RETRY_AFTER);
-    if limited {
-        GitHubError::RateLimited { retry_after }
-    } else {
-        GitHubError::Rejected(response.status().as_u16())
-    }
-}
-
 /// Reads at most [`MAX_BODY_BYTES`] and parses it as JSON. Returns the status
 /// too, because GitHub reports some errors as `200 {"error": ...}`.
-async fn read_json<T: DeserializeOwned>(mut response: Response) -> GitHubResult<(StatusCode, T)> {
+async fn read_json<T: DeserializeOwned>(response: Response) -> GitHubResult<(StatusCode, T)> {
     let status = response.status();
-    let mut bytes = Vec::new();
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .map_err(|error| network_error(&error))?
-    {
-        if bytes.len() + chunk.len() > MAX_BODY_BYTES {
-            return Err(GitHubError::InvalidResponse);
-        }
-        bytes.extend_from_slice(&chunk);
-    }
+    let bytes = read_capped(response, MAX_BODY_BYTES).await?;
     match serde_json::from_slice(&bytes) {
         Ok(body) => Ok((status, body)),
         // An error status with an unparsable body is still a refusal.
@@ -271,6 +230,16 @@ impl GitHubAuthApi for UnavailableGitHub {
         &'a self,
         _token: &'a SecretToken,
     ) -> BoxFuture<'a, GitHubResult<GitHubAccountInfo>> {
+        Box::pin(async { Err(GitHubError::Network) })
+    }
+}
+
+impl GitHubApi for UnavailableGitHub {
+    fn list_repositories<'a>(
+        &'a self,
+        _token: &'a SecretToken,
+        _previous: &'a [ListingPage],
+    ) -> BoxFuture<'a, GitHubResult<RepositoryListing>> {
         Box::pin(async { Err(GitHubError::Network) })
     }
 }
