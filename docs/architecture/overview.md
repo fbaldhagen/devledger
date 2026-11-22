@@ -71,6 +71,14 @@ See [ADR 0009](../decisions/0009-git-explorer-ui.md). `CommitList` is a
 virtualised drawing surface; what it draws is decided by pure, tested
 modules (`geometry`, `palette`, `text`).
 
+## GitHub
+
+See [ADR 0010](../decisions/0010-credentials-and-github-sign-in.md) (sign-in and
+credentials) and [ADR 0011](../decisions/0011-github-repository-listing.md)
+(repository listing). `GitHubAuthApi` and `GitHubApi` are async ports;
+`GitHubAuthClient` and `GitHubRestClient` implement them and share one hardened
+HTTP setup (`infrastructure/github/http.rs`).
+
 ## Live status
 
 See [ADR 0007](../decisions/0007-discovery-and-status-ux.md). `StatusService`
