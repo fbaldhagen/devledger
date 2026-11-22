@@ -24,6 +24,7 @@ pub struct Reply {
     status: u16,
     headers: Vec<(String, String)>,
     body: Vec<u8>,
+    delay: Duration,
 }
 
 impl Reply {
@@ -44,11 +45,20 @@ impl Reply {
             status,
             headers: vec![("Content-Type".into(), content_type.into())],
             body,
+            delay: Duration::ZERO,
         }
     }
 
+    /// Adds a header. `{base}` in the value becomes the server's own address,
+    /// so a reply can carry a `Link` that points back at the same server.
     pub fn header(mut self, name: &str, value: &str) -> Self {
         self.headers.push((name.to_owned(), value.to_owned()));
+        self
+    }
+
+    /// Makes the server wait before answering (to test timeouts and cancellation).
+    pub fn delayed(mut self, delay: Duration) -> Self {
+        self.delay = delay;
         self
     }
 }
@@ -68,24 +78,30 @@ impl MockServer {
         let handler = Arc::new(handler);
 
         let log = Arc::clone(&requests);
+        let own_base = base.clone();
         let task = tokio::spawn(async move {
             loop {
                 let Ok((mut stream, _)) = listener.accept().await else {
                     return;
                 };
                 let (handler, log) = (Arc::clone(&handler), Arc::clone(&log));
+                let own_base = own_base.clone();
                 tokio::spawn(async move {
                     let Some(request) = read_request(&mut stream).await else {
                         return;
                     };
                     let reply = handler(&request);
                     log.lock().unwrap().push(request);
+                    if !reply.delay.is_zero() {
+                        tokio::time::sleep(reply.delay).await;
+                    }
                     let mut head = format!(
                         "HTTP/1.1 {} Status\r\nContent-Length: {}\r\nConnection: close\r\n",
                         reply.status,
                         reply.body.len()
                     );
                     for (name, value) in &reply.headers {
+                        let value = value.replace("{base}", &own_base);
                         write!(head, "{name}: {value}\r\n").unwrap();
                     }
                     head.push_str("\r\n");
