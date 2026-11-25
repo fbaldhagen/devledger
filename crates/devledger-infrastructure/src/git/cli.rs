@@ -29,6 +29,14 @@ pub struct GitCliConfig {
     pub max_output_bytes: usize,
     /// Extra environment for every process (tests use this for isolation).
     pub env: Vec<(OsString, OsString)>,
+    /// GitHub's website address (`https://github.com`). A fetch offers the
+    /// signed-in token only to a remote at exactly this origin.
+    pub github_origin: Option<String>,
+    /// The program Git runs to ask for the token: DevLedger itself, found
+    /// with `current_exe` when not set (tests set it).
+    pub askpass_program: Option<PathBuf>,
+    /// Hard limit for one fetch (they move real data over a network).
+    pub fetch_timeout: Duration,
 }
 
 impl Default for GitCliConfig {
@@ -39,17 +47,30 @@ impl Default for GitCliConfig {
             max_processes: 4,
             max_output_bytes: DEFAULT_MAX_OUTPUT_BYTES,
             env: Vec::new(),
+            github_origin: None,
+            askpass_program: None,
+            fetch_timeout: Duration::from_secs(600),
         }
     }
 }
 
+/// What a fetch needs beyond the shared runner.
+#[derive(Debug, Clone)]
+pub(super) struct FetchSettings {
+    pub github_origin: Option<String>,
+    pub askpass_program: Option<PathBuf>,
+    pub timeout: Duration,
+}
+
 /// [`GitClient`] backed by the `git` executable.
 ///
-/// Read-only by design: it only runs commands that inspect a repository, and
-/// runs them so they cannot modify it (no optional locks, no hooks).
+/// Reading is read-only by design: it only runs commands that inspect a
+/// repository, and runs them so they cannot modify it (no optional locks, no
+/// hooks). The single exception is [`GitFetch`](devledger_application::ports::GitFetch).
 #[derive(Debug, Clone)]
 pub struct GitCli {
     pub(super) runner: GitRunner,
+    pub(super) fetch: FetchSettings,
 }
 
 impl GitCli {
@@ -63,6 +84,11 @@ impl GitCli {
                 config.max_output_bytes,
                 config.env,
             ),
+            fetch: FetchSettings {
+                github_origin: config.github_origin,
+                askpass_program: config.askpass_program,
+                timeout: config.fetch_timeout,
+            },
         }
     }
 
@@ -120,7 +146,7 @@ impl GitCli {
         parse::parse_status(&output)
     }
 
-    async fn read_remotes(&self, path: &Path) -> GitResult<Vec<GitRemote>> {
+    pub(super) async fn read_remotes(&self, path: &Path) -> GitResult<Vec<GitRemote>> {
         // Exit code 1 simply means "no matching configuration".
         let output = self
             .runner

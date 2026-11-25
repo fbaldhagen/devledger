@@ -5,7 +5,9 @@
 //! in [`runner`]; everything that interprets output is a pure function in
 //! [`parse`], so it can be tested without Git.
 
+pub mod askpass;
 mod cli;
+mod fetch;
 mod history;
 mod history_parse;
 mod operation;

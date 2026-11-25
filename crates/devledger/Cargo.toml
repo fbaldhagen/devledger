@@ -13,5 +13,9 @@ devledger-ui.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 
+[dev-dependencies]
+tempfile.workspace = true
+tokio = { workspace = true, features = ["macros", "process", "io-util"] }
+
 [lints]
 workspace = true

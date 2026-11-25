@@ -4,8 +4,8 @@ use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
 
-use devledger_application::ports::{GitError, GitResult};
-use tokio::io::{AsyncRead, AsyncReadExt as _};
+use devledger_application::ports::{GitError, GitResult, SecretToken};
+use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::process::Command;
 use tokio::sync::Semaphore;
 
@@ -25,6 +25,75 @@ const SCRUBBED_ENV: [&str; 9] = [
     "GIT_PREFIX",
     "GIT_EXTERNAL_DIFF",
 ];
+
+/// Moves the token pipe (this shell's standard input) to file descriptor 3,
+/// points standard input at `/dev/null`, and replaces itself with Git. The
+/// arguments reach Git untouched through `"$@"`; nothing is interpreted.
+const FETCH_WRAPPER: &str = r#"exec 3<&0 0</dev/null; exec "$@""#;
+
+/// Settings that keep a fetch from running anything or deleting anything:
+/// no hooks, no credential helpers, no automatic maintenance, no pruning,
+/// no commit-graph writing, no `ext::` transports.
+const FETCH_CONFIG: [&str; 18] = [
+    "-c",
+    "core.fsmonitor=false",
+    "-c",
+    "core.hooksPath=/dev/null",
+    "-c",
+    "credential.helper=",
+    "-c",
+    "gc.auto=0",
+    "-c",
+    "maintenance.auto=false",
+    "-c",
+    "fetch.prune=false",
+    "-c",
+    "fetch.pruneTags=false",
+    "-c",
+    "fetch.writeCommitGraph=false",
+    "-c",
+    "protocol.ext.allow=never",
+];
+
+/// A token to hand to Git on a pipe, and the helper Git asks for it.
+pub(super) struct FetchSecret<'a> {
+    pub token: &'a SecretToken,
+    /// The program Git runs as `GIT_ASKPASS` (DevLedger itself).
+    pub askpass_program: &'a Path,
+    /// The only origin the helper will answer for.
+    pub origin: &'a str,
+}
+
+/// Kills a whole process group when dropped while armed, so that programs Git
+/// started (ssh, credential helpers, remote-https) die with it.
+struct GroupKill(Option<u32>);
+
+impl GroupKill {
+    fn kill_now(&mut self) {
+        if let Some(pid) = self.0.take() {
+            // `kill` with a negative pid addresses the group. The command is
+            // used rather than a syscall because the workspace forbids unsafe.
+            let _ = std::process::Command::new("kill")
+                .args(["-KILL", "--"])
+                .arg(format!("-{pid}"))
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        }
+    }
+
+    /// The child finished and was reaped; its group id may be reused.
+    fn disarm(&mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for GroupKill {
+    fn drop(&mut self) {
+        self.kill_now();
+    }
+}
 
 /// Runs Git as a child process with hard limits.
 ///
@@ -184,6 +253,153 @@ impl GitRunner {
     }
 }
 
+impl GitRunner {
+    /// Runs `git fetch <remote>` in `dir` with the hardening in
+    /// [`FETCH_CONFIG`], in its own process group, handing `secret` (if any)
+    /// to Git through the descriptor-3 pipe described in [`super::askpass`].
+    ///
+    /// Dropping the returned future, or reaching `timeout`, kills the whole
+    /// process group.
+    pub async fn run_fetch(
+        &self,
+        dir: &Path,
+        remote: &str,
+        secret: Option<&FetchSecret<'_>>,
+        timeout: Duration,
+    ) -> GitResult<()> {
+        let _permit = self
+            .permits
+            .acquire()
+            .await
+            .map_err(|_| GitError::Unavailable)?;
+
+        let mut command = if secret.is_some() {
+            let mut command = Command::new("sh");
+            command
+                .arg("-c")
+                .arg(FETCH_WRAPPER)
+                .arg("devledger-fetch")
+                .arg(&self.binary);
+            command
+        } else {
+            Command::new(&self.binary)
+        };
+        command
+            .args(FETCH_CONFIG)
+            .arg("-C")
+            .arg(dir)
+            .args([
+                "fetch",
+                "--no-prune",
+                "--no-recurse-submodules",
+                "--no-write-fetch-head",
+                "--end-of-options",
+            ])
+            .arg(remote)
+            .stdin(if secret.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .process_group(0)
+            .env("LC_ALL", "C")
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("GIT_PAGER", "cat")
+            .env("GIT_LITERAL_PATHSPECS", "1");
+        for name in SCRUBBED_ENV {
+            command.env_remove(name);
+        }
+        for (key, value) in &self.extra_env {
+            command.env(key, value);
+        }
+        if let Some(secret) = secret {
+            command
+                .env("GIT_ASKPASS", secret.askpass_program)
+                .env(super::askpass::ASKPASS_ORIGIN_ENV, secret.origin);
+        }
+
+        let mut child = command.spawn().map_err(|error| {
+            tracing::debug!(%error, "could not start git fetch");
+            match error.kind() {
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied => {
+                    GitError::Unavailable
+                }
+                _ => GitError::Failed { code: None },
+            }
+        })?;
+        let mut group = GroupKill(child.id());
+
+        if let (Some(secret), Some(mut pipe)) = (secret, child.stdin.take()) {
+            // Small enough for the pipe buffer, so this never waits for Git.
+            // A failure here only means Git is already gone.
+            let _ = pipe.write_all(secret.token.expose().as_bytes()).await;
+            drop(pipe);
+        }
+        let stderr_task = child.stderr.take().map(|stderr| {
+            tokio::spawn(async move { read_capped(Some(stderr), MAX_STDERR_BYTES, false).await.0 })
+        });
+
+        let Ok(status) = tokio::time::timeout(timeout, child.wait()).await else {
+            group.kill_now();
+            let _ = child.start_kill();
+            let _ = child.wait().await;
+            if let Some(task) = stderr_task {
+                task.abort();
+            }
+            return Err(GitError::TimedOut);
+        };
+        group.disarm();
+        let stderr = match stderr_task {
+            Some(task) => task.await.unwrap_or_default(),
+            None => Vec::new(),
+        };
+        let code = status
+            .map_err(|_| GitError::Failed { code: None })?
+            .code()
+            .unwrap_or(-1);
+        if code == 0 {
+            return Ok(());
+        }
+        let stderr = String::from_utf8_lossy(&stderr);
+        tracing::debug!(code, stderr = %truncated_text(&stderr, 400), "git fetch failed");
+        Err(classify_fetch_failure(code, &stderr))
+    }
+}
+
+/// Like [`classify_failure`], plus the ways a network operation fails.
+pub(super) fn classify_fetch_failure(code: i32, stderr: &str) -> GitError {
+    let text = stderr.to_ascii_lowercase();
+    let any = |needles: &[&str]| needles.iter().any(|needle| text.contains(needle));
+    if any(&[
+        "could not resolve host",
+        "failed to connect",
+        "connection refused",
+        "connection timed out",
+        "network is unreachable",
+        "could not connect",
+    ]) {
+        GitError::RemoteUnreachable
+    } else if any(&[
+        "authentication failed",
+        "could not read username",
+        "could not read password",
+        "terminal prompts disabled",
+        "invalid username or password",
+        "access denied",
+        "permission denied (publickey",
+        "returned error: 401",
+        "returned error: 403",
+        "repository not found",
+    ]) {
+        GitError::AuthenticationFailed
+    } else {
+        classify_failure(code, stderr)
+    }
+}
+
 /// Reads to EOF, keeping at most `cap` bytes. With `stop_at_cap` it returns
 /// as soon as the cap is exceeded; otherwise the rest is drained and discarded
 /// so the child never blocks on a full pipe.
@@ -270,6 +486,41 @@ mod tests {
         ];
         for (stderr, expected) in cases {
             assert_eq!(classify_failure(128, stderr), expected, "{stderr}");
+        }
+    }
+
+    #[test]
+    fn classifies_fetch_failures() {
+        let cases = [
+            (
+                "fatal: unable to access 'https://x/': Could not resolve host: x",
+                GitError::RemoteUnreachable,
+            ),
+            (
+                "fatal: unable to access 'https://x/': Failed to connect to x port 443",
+                GitError::RemoteUnreachable,
+            ),
+            (
+                "fatal: Authentication failed for 'https://github.com/o/r.git/'",
+                GitError::AuthenticationFailed,
+            ),
+            (
+                "fatal: could not read Username for 'https://github.com': terminal prompts disabled",
+                GitError::AuthenticationFailed,
+            ),
+            (
+                "remote: Repository not found.\nfatal: repository 'https://github.com/o/r.git/' not found",
+                GitError::AuthenticationFailed,
+            ),
+            (
+                "git@github.com: Permission denied (publickey).",
+                GitError::AuthenticationFailed,
+            ),
+            ("fatal: not a git repository", GitError::NotARepository),
+            ("fatal: odd", GitError::Failed { code: Some(128) }),
+        ];
+        for (stderr, expected) in cases {
+            assert_eq!(classify_fetch_failure(128, stderr), expected, "{stderr}");
         }
     }
 
