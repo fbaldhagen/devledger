@@ -1,26 +1,60 @@
 use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::rc::Rc;
 
 use devledger_application::ApplicationResult;
+use devledger_application::github::AccountState;
+use devledger_application::ports::RemoteSyncState;
 use devledger_application::status::{CheckoutObservation, CheckoutStatus};
-use devledger_domain::repositories::{LocalCheckout, LocalCheckoutId, Repository, RepositoryId};
+use devledger_domain::common::Timestamp;
+use devledger_domain::repositories::{
+    LocalCheckout, LocalCheckoutId, Provider, RemoteRelationship, Repository, RepositoryId,
+    Visibility,
+};
 use gtk4 as gtk;
 use gtk4::gio;
 use gtk4::prelude::*;
 
-use super::{clear_list, heading, parent_window, provider_label, remote_summary};
+use super::{clear_list, heading, parent_window};
 use crate::components::{
     FieldSpec, FormSpec, MasterList, MasterListConfig, RowContent, present_form, status_page,
 };
 use crate::context::UiContext;
 use crate::errors::user_message;
 use crate::format;
+use crate::inventory::{self, Filter, InventoryEntry, REMOTE_ONLY_NOTE, Scope, Seen, Sort};
+use crate::remote::{RefreshOutcome, RefreshState, RemoteRefreshController};
 use crate::scan::{ScanController, ScanOutcome, ScanState, summary_line};
 use crate::status_text::{problem_message, summarise};
 
 const NO_SELECTION: &str = "none";
 const DETAIL: &str = "detail";
+
+/// A list row: an inventory entry with its text worked out for the current
+/// filter and synchronisation state (list rows are built by plain functions).
+struct RepoRow {
+    entry: InventoryEntry,
+    subtitle: String,
+    dimmed: bool,
+}
+
+/// Everything one load of the list reads.
+struct Loaded {
+    entries: Vec<InventoryEntry>,
+    state: RemoteSyncState,
+    signed_in: bool,
+}
+
+/// The drop-downs above the list.
+struct FilterControls {
+    root: gtk::FlowBox,
+    scope: gtk::DropDown,
+    owner: gtk::DropDown,
+    visibility: gtk::DropDown,
+    language: gtk::DropDown,
+    sort: gtk::DropDown,
+}
 
 /// A repository and its local checkouts.
 struct RepositoryDetail {
@@ -37,12 +71,26 @@ pub struct RepositoriesView {
 struct Inner {
     ctx: UiContext,
     scan: ScanController,
+    refresh: RemoteRefreshController,
     on_open: Rc<dyn Fn(LocalCheckoutId)>,
     anchor: gtk::Paned,
-    list: Rc<MasterList<Repository>>,
+    list: Rc<MasterList<RepoRow>>,
     pane: DetailPane,
     scan_button: gtk::Button,
     was_scanning: Cell<bool>,
+    was_refreshing: Cell<bool>,
+    sync_label: gtk::Label,
+    github_button: gtk::Button,
+    github_spinner: gtk::Spinner,
+    filters: FilterControls,
+    /// Set while the controls are changed by code, so it is not mistaken for
+    /// the person changing them.
+    updating_filters: Cell<bool>,
+    all: RefCell<Vec<InventoryEntry>>,
+    filter: RefCell<Filter>,
+    sort: Cell<Sort>,
+    sync_state: RefCell<RemoteSyncState>,
+    signed_in: Cell<bool>,
     selected: Cell<Option<RepositoryId>>,
     current: RefCell<Option<RepositoryDetail>>,
     status_blocks: RefCell<Vec<(LocalCheckoutId, StatusBlock)>>,
@@ -55,6 +103,7 @@ impl RepositoriesView {
     pub fn new(
         ctx: &UiContext,
         scan: &ScanController,
+        refresh: &RemoteRefreshController,
         on_open: Rc<dyn Fn(LocalCheckoutId)>,
     ) -> Self {
         let list = MasterList::new(MasterListConfig {
@@ -62,16 +111,50 @@ impl RepositoriesView {
             search_text: repository_search_text,
             search_placeholder: "Search repositories",
             empty_icon: "drive-harddisk-symbolic",
-            empty_title: "No repositories yet",
-            empty_description: "Use Add Folder to register a repository, or Scan to find the ones in your configured folders.",
+            empty_title: "No repositories to show",
+            empty_description: "Add a folder, scan your folders, or refresh from GitHub. If filters are set, loosen them.",
         });
         let pane = DetailPane::new();
 
+        let sync_label = gtk::Label::builder()
+            .xalign(0.0)
+            .wrap(true)
+            .css_classes(["dim-label", "caption"])
+            .build();
+        let github_button = gtk::Button::builder()
+            .label("Refresh from GitHub")
+            .tooltip_text(
+                "Read your repository list from GitHub. Nothing changes on GitHub or in your local repositories.",
+            )
+            .build();
+        let github_spinner = gtk::Spinner::new();
+        let filters = FilterControls::new();
+
+        let github_row = gtk::Box::builder().spacing(8).build();
+        github_row.append(&github_button);
+        github_row.append(&github_spinner);
+        let left = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(6)
+            .build();
+        let header = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(6)
+            .margin_top(8)
+            .margin_start(8)
+            .margin_end(8)
+            .build();
+        header.append(&sync_label);
+        header.append(&github_row);
+        header.append(&filters.root);
+        left.append(&header);
+        left.append(list.widget());
+
         let paned = gtk::Paned::builder()
             .orientation(gtk::Orientation::Horizontal)
-            .start_child(list.widget())
+            .start_child(&left)
             .end_child(&pane.root)
-            .position(320)
+            .position(400)
             .resize_start_child(false)
             .shrink_start_child(false)
             .shrink_end_child(false)
@@ -80,12 +163,24 @@ impl RepositoriesView {
         let inner = Rc::new(Inner {
             ctx: ctx.clone(),
             scan: scan.clone(),
+            refresh: refresh.clone(),
             on_open,
             anchor: paned.clone(),
             list,
             pane,
             scan_button: gtk::Button::with_label("Scan"),
             was_scanning: Cell::new(false),
+            was_refreshing: Cell::new(false),
+            sync_label,
+            github_button,
+            github_spinner,
+            filters,
+            updating_filters: Cell::new(false),
+            all: RefCell::new(Vec::new()),
+            filter: RefCell::new(Filter::default()),
+            sort: Cell::new(Sort::Name),
+            sync_state: RefCell::new(RemoteSyncState::never(Provider::GitHub)),
+            signed_in: Cell::new(false),
             selected: Cell::new(None),
             current: RefCell::new(None),
             status_blocks: RefCell::new(Vec::new()),
@@ -107,20 +202,31 @@ impl RepositoriesView {
     }
 }
 
-fn repository_row(repository: &Repository) -> RowContent {
+fn repository_row(row: &RepoRow) -> RowContent {
     RowContent {
-        title: repository.name.to_string(),
-        subtitle: remote_summary(repository),
-        dimmed: false,
+        title: row.entry.repository.name.to_string(),
+        subtitle: row.subtitle.clone(),
+        dimmed: row.dimmed,
     }
 }
 
-fn repository_search_text(repository: &Repository) -> String {
-    let owner = repository
-        .remote
-        .as_ref()
-        .map_or("", |remote| remote.owner.as_str());
-    format!("{} {} {owner}", repository.name, repository.description).to_lowercase()
+fn repository_search_text(row: &RepoRow) -> String {
+    let repository = &row.entry.repository;
+    let remote = repository.remote.as_ref();
+    let owner = remote.map_or("", |remote| remote.owner.as_str());
+    let language = remote
+        .and_then(|remote| remote.details.as_ref())
+        .and_then(|details| details.language.as_deref())
+        .unwrap_or("");
+    let provider_text = remote
+        .and_then(|remote| remote.details.as_ref())
+        .and_then(|details| details.description.as_deref())
+        .unwrap_or("");
+    format!(
+        "{} {} {owner} {language} {provider_text}",
+        repository.name, repository.description
+    )
+    .to_lowercase()
 }
 
 impl Inner {
@@ -131,7 +237,7 @@ impl Inner {
         });
         this.list.connect_selection_changed({
             let this = Rc::clone(this);
-            move |repository| this.on_selection(repository.map(|r| r.id))
+            move |row| this.on_selection(row.map(|row| row.entry.repository.id))
         });
 
         let new_button = gtk::Button::builder()
@@ -180,6 +286,216 @@ impl Inner {
             let this = Rc::clone(this);
             move |_| this.refresh_status()
         });
+        this.pane.github_link.connect_clicked({
+            let this = Rc::clone(this);
+            move |_| this.open_on_github()
+        });
+
+        this.github_button.connect_clicked({
+            let refresh = this.refresh.clone();
+            move |_| refresh.start(false)
+        });
+        this.refresh.subscribe({
+            let this = Rc::clone(this);
+            move |state| this.on_refresh_state(state)
+        });
+        this.filters.connect_changed({
+            let this = Rc::clone(this);
+            move || this.on_filters_changed()
+        });
+    }
+
+    // ---------- refreshing from GitHub ----------
+
+    fn on_refresh_state(self: &Rc<Self>, state: &RefreshState) {
+        let running = matches!(state, RefreshState::Running);
+        self.github_spinner.set_spinning(running);
+        self.github_spinner.set_visible(running);
+        self.github_button.set_label(if running {
+            "Refreshing…"
+        } else {
+            "Refresh from GitHub"
+        });
+        self.update_header();
+
+        if let RefreshState::Finished { outcome, automatic } = state {
+            if self.was_refreshing.get() {
+                // Only announce results the person asked for, where they look.
+                if !automatic && self.anchor.is_mapped() {
+                    match outcome {
+                        RefreshOutcome::Done(report) => {
+                            self.ctx
+                                .banner()
+                                .show_info(&inventory::refresh_summary(report));
+                        }
+                        RefreshOutcome::Failed(message) => self.ctx.banner().show_error(message),
+                    }
+                }
+                self.reload();
+            }
+        }
+        self.was_refreshing.set(running);
+    }
+
+    /// How current the GitHub data is, and whether it can be refreshed now.
+    fn update_header(&self) {
+        let now = Timestamp::from_unix_millis(gtk::glib::real_time() / 1000);
+        let line = inventory::sync_line(
+            &self.sync_state.borrow(),
+            self.signed_in.get(),
+            &format::timestamp,
+            now,
+        );
+        self.sync_label.set_text(&line.text);
+        if line.warn {
+            self.sync_label.add_css_class("warning");
+        } else {
+            self.sync_label.remove_css_class("warning");
+        }
+        let signed_in = self.signed_in.get();
+        self.github_button
+            .set_sensitive(signed_in && !self.refresh.is_running());
+        self.github_button.set_tooltip_text(Some(if signed_in {
+            "Read your repository list from GitHub. Nothing changes on GitHub or in your local repositories."
+        } else {
+            "Sign in to GitHub in Settings first."
+        }));
+    }
+
+    // ---------- filtering ----------
+
+    fn on_filters_changed(self: &Rc<Self>) {
+        if self.updating_filters.get() {
+            return;
+        }
+        let (filter, sort) = self.filters.read();
+        *self.filter.borrow_mut() = filter;
+        self.sort.set(sort);
+        // The data is unchanged, so the open detail stays as it is.
+        self.render(false);
+    }
+
+    /// Shows the entries that pass the current filter.
+    fn render(self: &Rc<Self>, reload_detail: bool) {
+        let state = self.sync_state.borrow();
+        let account = state.account_id;
+        let shown = inventory::apply(
+            &self.all.borrow(),
+            &self.filter.borrow(),
+            self.sort.get(),
+            account,
+        );
+        let rows: Vec<RepoRow> = shown
+            .into_iter()
+            .map(|entry| RepoRow {
+                subtitle: inventory::row_subtitle(&entry, account, &state),
+                dimmed: inventory::seen(&entry.repository, &state) == Seen::NotListed,
+                entry,
+            })
+            .collect();
+        drop(state);
+
+        let wanted = self.selected.get();
+        let reselected = self
+            .list
+            .set_items(rows, |row| Some(row.entry.repository.id) == wanted);
+        match (reselected, wanted) {
+            (true, Some(id)) if reload_detail => self.load_detail(id),
+            (true, Some(_)) => {}
+            _ => self.clear_selection(),
+        }
+    }
+
+    /// Rebuilds the language menu from the data, keeping the chosen language
+    /// when it still exists.
+    fn refresh_language_menu(&self) {
+        let languages = inventory::languages(&self.all.borrow());
+        let mut filter = self.filter.borrow_mut();
+        if filter
+            .language
+            .as_ref()
+            .is_some_and(|chosen| !languages.contains(chosen))
+        {
+            filter.language = None;
+        }
+        self.updating_filters.set(true);
+        self.filters
+            .set_languages(&languages, filter.language.as_deref());
+        self.updating_filters.set(false);
+    }
+
+    // ---------- opening GitHub ----------
+
+    fn open_on_github(self: &Rc<Self>) {
+        let Some(url) = self
+            .current
+            .borrow()
+            .as_ref()
+            .and_then(|detail| detail.repository.remote.as_ref()?.url.clone())
+        else {
+            return;
+        };
+        let banner = self.ctx.banner().clone();
+        let window = parent_window(&self.anchor);
+        gtk::UriLauncher::new(&url).launch(
+            window.as_ref(),
+            gio::Cancellable::NONE,
+            move |result| {
+                if result.is_err() {
+                    banner.show_error(&format!(
+                        "Couldn’t open a web browser. The address is {url}."
+                    ));
+                }
+            },
+        );
+    }
+
+    // ---------- fetching ----------
+
+    /// Downloads new commits for one checkout. Only adds to the repository
+    /// (remote-tracking branches); the working tree and local branches are
+    /// not touched.
+    fn fetch_checkout(self: &Rc<Self>, id: LocalCheckoutId, path: PathBuf, button: &gtk::Button) {
+        button.set_sensitive(false);
+        button.set_label("Fetching…");
+        self.set_fetch_note(id, "Fetching…", false);
+
+        let (this, button) = (Rc::clone(self), button.clone());
+        self.ctx.run(
+            move |services| async move { services.fetch.fetch(&path).await },
+            move |result| {
+                button.set_sensitive(true);
+                button.set_label("Fetch");
+                match result {
+                    Ok(report) => {
+                        this.set_fetch_note(
+                            id,
+                            &format!(
+                                "Fetched {} at {}.",
+                                report.remote,
+                                format::time_of_day(report.fetched_at)
+                            ),
+                            false,
+                        );
+                        // Ahead/behind counts may have changed.
+                        this.refresh_status();
+                    }
+                    Err(error) => {
+                        this.set_fetch_note(
+                            id,
+                            &format!("Fetch failed. {}", user_message(&error)),
+                            true,
+                        );
+                    }
+                }
+            },
+        );
+    }
+
+    fn set_fetch_note(&self, id: LocalCheckoutId, text: &str, is_error: bool) {
+        if let Some((_, block)) = self.status_blocks.borrow().iter().find(|(c, _)| *c == id) {
+            block.show_fetch_note(text, is_error);
+        }
     }
 
     // ---------- scanning ----------
@@ -215,26 +531,50 @@ impl Inner {
 
         let this = Rc::clone(self);
         self.ctx.call(
-            |services| services.repositories.list_repositories(),
+            |services| -> ApplicationResult<Loaded> {
+                let repositories = services.repositories.list_repositories()?;
+                let with_checkout: HashSet<RepositoryId> = services
+                    .repositories
+                    .list_checkouts()?
+                    .into_iter()
+                    .filter_map(|checkout| checkout.repository_id)
+                    .collect();
+                // A locked keyring must not hide the inventory.
+                let signed_in = services
+                    .github
+                    .status()
+                    .is_ok_and(|status| matches!(status.state, AccountState::SignedIn { .. }));
+                Ok(Loaded {
+                    entries: repositories
+                        .into_iter()
+                        .map(|repository| InventoryEntry {
+                            has_checkout: with_checkout.contains(&repository.id),
+                            repository,
+                        })
+                        .collect(),
+                    state: services.remote.state()?,
+                    signed_in,
+                })
+            },
             move |result| {
                 if this.list_generation.get() != generation {
                     return;
                 }
                 match result {
-                    Ok(repositories) => this.apply_repositories(repositories),
+                    Ok(loaded) => this.apply_loaded(loaded),
                     Err(error) => this.list.show_error(&user_message(&error)),
                 }
             },
         );
     }
 
-    fn apply_repositories(self: &Rc<Self>, repositories: Vec<Repository>) {
-        let wanted = self.selected.get();
-        let reselected = self.list.set_items(repositories, |r| Some(r.id) == wanted);
-        match (reselected, wanted) {
-            (true, Some(id)) => self.load_detail(id),
-            _ => self.clear_selection(),
-        }
+    fn apply_loaded(self: &Rc<Self>, loaded: Loaded) {
+        *self.all.borrow_mut() = loaded.entries;
+        *self.sync_state.borrow_mut() = loaded.state;
+        self.signed_in.set(loaded.signed_in);
+        self.refresh_language_menu();
+        self.update_header();
+        self.render(true);
     }
 
     fn on_selection(self: &Rc<Self>, id: Option<RepositoryId>) {
@@ -283,14 +623,38 @@ impl Inner {
         let pane = &self.pane;
 
         pane.title.set_text(repository.name.as_str());
-        if repository.description.is_empty() {
-            pane.description.set_text("No description.");
-            pane.description.add_css_class("dim-label");
-        } else {
-            pane.description.set_text(&repository.description);
-            pane.description.remove_css_class("dim-label");
+        let from_github = repository
+            .remote
+            .as_ref()
+            .and_then(|remote| remote.details.as_ref()?.description.clone());
+        match (repository.description.is_empty(), from_github) {
+            (false, _) => {
+                pane.description.set_text(&repository.description);
+                pane.description.remove_css_class("dim-label");
+            }
+            (true, Some(text)) => {
+                pane.description
+                    .set_text(&format!("{text}\n(Description from GitHub.)"));
+                pane.description.remove_css_class("dim-label");
+            }
+            (true, None) => {
+                pane.description.set_text("No description.");
+                pane.description.add_css_class("dim-label");
+            }
         }
-        pane.remote.set_text(&remote_details(repository));
+        let state = self.sync_state.borrow();
+        pane.remote.set_text(
+            &inventory::detail_lines(repository, state.account_id, &state, &format::timestamp)
+                .join("\n"),
+        );
+        drop(state);
+        pane.github_link
+            .set_visible(repository.remote.as_ref().is_some_and(|r| r.url.is_some()));
+        pane.no_checkouts.set_text(if repository.remote.is_some() {
+            REMOTE_ONLY_NOTE
+        } else {
+            "No local checkouts registered for this repository."
+        });
 
         clear_list(&pane.checkouts);
         let mut blocks = Vec::new();
@@ -385,6 +749,22 @@ impl Inner {
 
         let header = gtk::Box::builder().spacing(8).build();
         header.append(&path);
+        let fetch = gtk::Button::builder()
+            .label("Fetch")
+            .valign(gtk::Align::Center)
+            .tooltip_text(
+                "Download new commits from the remote. Adds remote-tracking branches only; your files, branches and changes are not touched.",
+            )
+            .build();
+        fetch.update_property(&[gtk::accessible::Property::Label(&format!(
+            "Fetch from the remote of {}",
+            checkout.path.display()
+        ))]);
+        fetch.connect_clicked({
+            let (this, id, location) = (Rc::clone(self), checkout.id, checkout.path.clone());
+            move |button| this.fetch_checkout(id, location.clone(), button)
+        });
+        header.append(&fetch);
         let open = gtk::Button::builder()
             .label("Open in Explorer")
             .valign(gtk::Align::Center)
@@ -588,27 +968,6 @@ impl Inner {
     }
 }
 
-/// Provider metadata as plain text; a note for local-only repositories.
-fn remote_details(repository: &Repository) -> String {
-    let Some(remote) = &repository.remote else {
-        return "Local only. Not linked to a remote repository.".to_owned();
-    };
-    let mut lines = vec![
-        format!("Provider: {}", provider_label(remote.provider)),
-        format!("Owner: {}", remote.owner),
-    ];
-    if let Some(url) = &remote.url {
-        lines.push(format!("URL: {url}"));
-    }
-    if let Some(visibility) = remote.visibility {
-        lines.push(format!("Visibility: {}", visibility.as_str()));
-    }
-    if let Some(branch) = &remote.default_branch {
-        lines.push(format!("Default branch: {branch}"));
-    }
-    lines.join("\n")
-}
-
 /// The live-status labels shown under one checkout.
 struct StatusBlock {
     root: gtk::Box,
@@ -617,6 +976,7 @@ struct StatusBlock {
     changes: gtk::Label,
     notes: gtk::Label,
     checked: gtk::Label,
+    fetched: gtk::Label,
 }
 
 impl StatusBlock {
@@ -639,6 +999,7 @@ impl StatusBlock {
             changes: label(&[]),
             notes: label(&["warning"]),
             checked: label(&["dim-label", "caption"]),
+            fetched: label(&["caption"]),
         };
         for widget in [
             &block.headline,
@@ -646,11 +1007,27 @@ impl StatusBlock {
             &block.changes,
             &block.notes,
             &block.checked,
+            &block.fetched,
         ] {
             block.root.append(widget);
         }
+        block.fetched.set_visible(false);
         block.show_checking();
         block
+    }
+
+    /// The outcome of the latest fetch of this checkout. Kept apart from the
+    /// status labels: re-reading status must not erase it.
+    fn show_fetch_note(&self, text: &str, is_error: bool) {
+        self.fetched.set_text(text);
+        if is_error {
+            self.fetched.add_css_class("error");
+            self.fetched.remove_css_class("dim-label");
+        } else {
+            self.fetched.remove_css_class("error");
+            self.fetched.add_css_class("dim-label");
+        }
+        self.fetched.set_visible(true);
     }
 
     fn show_checking(&self) {
@@ -705,6 +1082,7 @@ struct DetailPane {
     title: gtk::Label,
     description: gtk::Label,
     remote: gtk::Label,
+    github_link: gtk::Button,
     add_checkout_button: gtk::Button,
     refresh_button: gtk::Button,
     checkouts: gtk::ListBox,
@@ -732,6 +1110,12 @@ impl DetailPane {
             .css_classes(["dim-label"])
             .build();
 
+        let github_link = gtk::Button::builder()
+            .label("Open on GitHub")
+            .halign(gtk::Align::Start)
+            .tooltip_text("Open this repository's page in your web browser")
+            .visible(false)
+            .build();
         let add_checkout_button = gtk::Button::with_label("Add Checkout…");
         let refresh_button = gtk::Button::builder()
             .label("Refresh Status")
@@ -749,6 +1133,7 @@ impl DetailPane {
         let no_checkouts = gtk::Label::builder()
             .label("No local checkouts registered for this repository.")
             .xalign(0.0)
+            .wrap(true)
             .css_classes(["dim-label"])
             .build();
 
@@ -763,6 +1148,7 @@ impl DetailPane {
         content.append(&title);
         content.append(&description);
         content.append(&remote);
+        content.append(&github_link);
         content.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
         content.append(&heading_row);
         content.append(&no_checkouts);
@@ -789,11 +1175,127 @@ impl DetailPane {
             title,
             description,
             remote,
+            github_link,
             add_checkout_button,
             refresh_button,
             checkouts,
             checkouts_frame,
             no_checkouts,
         }
+    }
+}
+
+impl FilterControls {
+    fn new() -> Self {
+        let make = |label: &str, options: &[&str]| {
+            let dropdown = gtk::DropDown::from_strings(options);
+            dropdown.update_property(&[gtk::accessible::Property::Label(label)]);
+            dropdown.set_tooltip_text(Some(label));
+            dropdown
+        };
+        let controls = Self {
+            root: gtk::FlowBox::builder()
+                .selection_mode(gtk::SelectionMode::None)
+                .min_children_per_line(1)
+                .max_children_per_line(3)
+                .homogeneous(false)
+                .row_spacing(4)
+                .column_spacing(6)
+                .build(),
+            scope: make(
+                "Show repositories by where they live",
+                &["All repositories", "With a local checkout", "Remote only"],
+            ),
+            owner: make(
+                "Filter by owner",
+                &["Any owner", "Yours", "Organization", "Shared with you"],
+            ),
+            visibility: make(
+                "Filter by visibility",
+                &["Any visibility", "Public", "Private", "Internal"],
+            ),
+            language: make("Filter by language", &["Any language"]),
+            sort: make("Sort order", &["Sort by name", "Sort by last push"]),
+        };
+        for dropdown in [
+            &controls.scope,
+            &controls.owner,
+            &controls.visibility,
+            &controls.language,
+            &controls.sort,
+        ] {
+            controls.root.append(dropdown);
+        }
+        controls
+    }
+
+    fn connect_changed(&self, handler: impl Fn() + 'static) {
+        let handler = Rc::new(handler);
+        for dropdown in [
+            &self.scope,
+            &self.owner,
+            &self.visibility,
+            &self.language,
+            &self.sort,
+        ] {
+            let handler = Rc::clone(&handler);
+            dropdown.connect_selected_notify(move |_| handler());
+        }
+    }
+
+    /// What the controls currently ask for.
+    fn read(&self) -> (Filter, Sort) {
+        let scope = match self.scope.selected() {
+            1 => Scope::WithCheckout,
+            2 => Scope::RemoteOnly,
+            _ => Scope::All,
+        };
+        let relationship = match self.owner.selected() {
+            1 => Some(RemoteRelationship::Owned),
+            2 => Some(RemoteRelationship::Organization),
+            3 => Some(RemoteRelationship::Other),
+            _ => None,
+        };
+        let visibility = match self.visibility.selected() {
+            1 => Some(Visibility::Public),
+            2 => Some(Visibility::Private),
+            3 => Some(Visibility::Internal),
+            _ => None,
+        };
+        let language = if self.language.selected() == 0 {
+            None
+        } else {
+            self.language
+                .selected_item()
+                .and_downcast::<gtk::StringObject>()
+                .map(|item| item.string().to_string())
+        };
+        let sort = if self.sort.selected() == 1 {
+            Sort::RecentPush
+        } else {
+            Sort::Name
+        };
+        (
+            Filter {
+                scope,
+                relationship,
+                visibility,
+                language,
+            },
+            sort,
+        )
+    }
+
+    /// Replaces the language choices, selecting `chosen` if it is among them.
+    fn set_languages(&self, languages: &[String], chosen: Option<&str>) {
+        let mut options = vec!["Any language"];
+        options.extend(languages.iter().map(String::as_str));
+        self.language
+            .set_model(Some(&gtk::StringList::new(&options)));
+        let position = chosen
+            .and_then(|chosen| languages.iter().position(|language| language == chosen))
+            .map_or(0, |index| index + 1);
+        self.language
+            .set_selected(u32::try_from(position).unwrap_or(0));
     }
 }

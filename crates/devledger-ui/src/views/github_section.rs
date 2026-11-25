@@ -6,6 +6,7 @@ use std::rc::Rc;
 use devledger_application::cancel::CancelToken;
 use devledger_application::github::{AccountState, AccountStatus, DeviceChallenge};
 use devledger_application::ports::StorageKind;
+use devledger_application::preferences::GITHUB_REFRESH_CHOICES;
 use gtk4 as gtk;
 use gtk4::prelude::*;
 use gtk4::{gio, glib};
@@ -14,6 +15,29 @@ use super::{heading, parent_window};
 use crate::components::{FieldSpec, FormSpec, present_form};
 use crate::context::UiContext;
 use crate::errors::user_message;
+use crate::remote::RemoteRefreshController;
+
+/// The wording of one automatic-refresh choice.
+#[must_use]
+pub fn interval_label(minutes: u32) -> String {
+    match minutes {
+        0 => "Never (only when I ask)".to_owned(),
+        60 => "Every hour".to_owned(),
+        m if m % 60 == 0 => format!("Every {} hours", m / 60),
+        m => format!("Every {m} minutes"),
+    }
+}
+
+/// Where `minutes` sits in the list of choices (the first, "never", if it is
+/// not one of them).
+#[must_use]
+pub fn interval_index(minutes: u32) -> u32 {
+    GITHUB_REFRESH_CHOICES
+        .iter()
+        .position(|choice| *choice == minutes)
+        .and_then(|index| u32::try_from(index).ok())
+        .unwrap_or(0)
+}
 
 /// What to show for an account status (pure, so it can be unit-tested).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -56,6 +80,10 @@ pub struct GitHubSection {
 
 struct Inner {
     ctx: UiContext,
+    refresh: RemoteRefreshController,
+    interval: gtk::DropDown,
+    /// Set while code (not the person) changes the interval menu.
+    updating_interval: Cell<bool>,
     root: gtk::Box,
     headline: gtk::Label,
     storage: gtk::Label,
@@ -66,7 +94,7 @@ struct Inner {
 }
 
 impl GitHubSection {
-    pub fn new(ctx: &UiContext) -> Self {
+    pub fn new(ctx: &UiContext, refresh: &RemoteRefreshController) -> Self {
         let headline = gtk::Label::builder()
             .xalign(0.0)
             .css_classes(["title-4"])
@@ -102,8 +130,42 @@ impl GitHubSection {
         root.append(&hint);
         root.append(&buttons);
 
+        let labels: Vec<String> = GITHUB_REFRESH_CHOICES
+            .iter()
+            .map(|minutes| interval_label(*minutes))
+            .collect();
+        let interval =
+            gtk::DropDown::from_strings(&labels.iter().map(String::as_str).collect::<Vec<_>>());
+        interval.update_property(&[gtk::accessible::Property::Label(
+            "Refresh GitHub repositories automatically",
+        )]);
+        let interval_row = gtk::Box::builder().spacing(8).margin_top(8).build();
+        interval_row.append(
+            &gtk::Label::builder()
+                .label("Refresh the repository list automatically:")
+                .xalign(0.0)
+                .build(),
+        );
+        interval_row.append(&interval);
+        root.append(&interval_row);
+        root.append(
+            &gtk::Label::builder()
+                .label(
+                    "Off by default. A refresh only reads your repository list from GitHub; it \
+                     never changes anything there or in your local repositories. You can always \
+                     refresh by hand from the Repositories list.",
+                )
+                .xalign(0.0)
+                .wrap(true)
+                .css_classes(["dim-label"])
+                .build(),
+        );
+
         let inner = Rc::new(Inner {
             ctx: ctx.clone(),
+            refresh: refresh.clone(),
+            interval,
+            updating_interval: Cell::new(false),
             root: root.clone(),
             headline,
             storage,
@@ -139,9 +201,52 @@ impl Inner {
             let this = Rc::clone(this);
             move |_| this.confirm_sign_out()
         });
+        this.interval.connect_selected_notify({
+            let this = Rc::clone(this);
+            move |dropdown| {
+                if !this.updating_interval.get() {
+                    this.choose_interval(dropdown.selected());
+                }
+            }
+        });
+    }
+
+    /// Remembers the chosen interval and applies it straight away.
+    fn choose_interval(self: &Rc<Self>, index: u32) {
+        let Some(minutes) = usize::try_from(index)
+            .ok()
+            .and_then(|index| GITHUB_REFRESH_CHOICES.get(index))
+            .copied()
+        else {
+            return;
+        };
+        let this = Rc::clone(self);
+        self.ctx.call(
+            move |services| services.preferences.set_github_refresh_minutes(minutes),
+            move |result| match result {
+                Ok(()) => this.refresh.set_interval_minutes(minutes),
+                Err(error) => this.ctx.banner().show_error(&user_message(&error)),
+            },
+        );
+    }
+
+    fn show_interval(self: &Rc<Self>) {
+        let this = Rc::clone(self);
+        self.ctx.call(
+            |services| services.preferences.load(),
+            move |result| {
+                if let Ok(preferences) = result {
+                    this.updating_interval.set(true);
+                    this.interval
+                        .set_selected(interval_index(preferences.github_refresh_minutes));
+                    this.updating_interval.set(false);
+                }
+            },
+        );
     }
 
     fn reload(self: &Rc<Self>) {
+        self.show_interval();
         let this = Rc::clone(self);
         self.ctx.call(
             |services| services.github.status(),
@@ -283,7 +388,16 @@ impl Inner {
     fn sign_out(self: &Rc<Self>) {
         let this = Rc::clone(self);
         self.ctx.call(
-            |services| services.github.sign_out(),
+            |services| {
+                services.github.sign_out()?;
+                // The cached pages belong to the account that just left. The
+                // repositories already inventoried stay. A failure here
+                // must not turn a successful sign-out into an error.
+                if let Err(error) = services.remote.forget_cache() {
+                    tracing::warn!(%error, "could not clear the GitHub page cache");
+                }
+                Ok(())
+            },
             move |result| {
                 match result {
                     Ok(()) => this.ctx.banner().show_info("Signed out of GitHub."),
@@ -423,6 +537,29 @@ impl DeviceDialog {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_offered_interval_has_distinct_wording_and_maps_back_to_itself() {
+        let labels: Vec<String> = GITHUB_REFRESH_CHOICES
+            .iter()
+            .map(|m| interval_label(*m))
+            .collect();
+        assert_eq!(
+            labels,
+            [
+                "Never (only when I ask)",
+                "Every 15 minutes",
+                "Every 30 minutes",
+                "Every hour",
+                "Every 4 hours"
+            ]
+        );
+        for (index, minutes) in GITHUB_REFRESH_CHOICES.iter().enumerate() {
+            assert_eq!(interval_index(*minutes), u32::try_from(index).unwrap());
+        }
+        // Anything not on the menu shows as "never", the safe default.
+        assert_eq!(interval_index(7), 0);
+    }
 
     fn status(state: AccountState, storage: StorageKind, device: bool) -> AccountStatus {
         AccountStatus {

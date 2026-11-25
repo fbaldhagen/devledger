@@ -12,6 +12,7 @@ use super::{clear_list, heading, parent_window};
 use crate::components::PathList;
 use crate::context::UiContext;
 use crate::errors::user_message;
+use crate::remote::RemoteRefreshController;
 use crate::scan::{ScanController, ScanOutcome, ScanState, issue_message, summary_line};
 
 /// Settings loaded together.
@@ -47,7 +48,7 @@ struct Inner {
 }
 
 impl SettingsView {
-    pub fn new(ctx: &UiContext, scan: &ScanController) -> Self {
+    pub fn new(ctx: &UiContext, scan: &ScanController, refresh: &RemoteRefreshController) -> Self {
         let roots = PathList::new("No folders yet. Add the folder where you keep your code.");
         let exclusions = PathList::new("Nothing is excluded.");
         let scan_on_launch =
@@ -89,7 +90,7 @@ impl SettingsView {
                 .css_classes(["title-2"])
                 .build(),
         );
-        let github = GitHubSection::new(ctx);
+        let github = GitHubSection::new(ctx, refresh);
         content.append(github.widget());
         content.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
         content.append(&heading("Repository discovery"));

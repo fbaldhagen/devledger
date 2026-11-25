@@ -12,6 +12,7 @@ use crate::components::{Banner, first_available};
 use crate::context::UiContext;
 use crate::explorer::ExplorerView;
 use crate::navigation::Section;
+use crate::remote::RemoteRefreshController;
 use crate::scan::ScanController;
 use crate::views::{ProjectsView, RepositoriesView, SettingsView, placeholder};
 
@@ -30,6 +31,7 @@ pub fn build(
 
     let projects = ProjectsView::new(&ctx);
     let scan = ScanController::new(ctx.clone());
+    let remote_refresh = RemoteRefreshController::new(ctx.clone());
     let explorer = Rc::new(ExplorerView::new(&ctx));
     // Filled in once the sidebar exists; lets other views jump to a section.
     let sidebar_slot: Rc<RefCell<Option<gtk::ListBox>>> = Rc::new(RefCell::new(None));
@@ -42,8 +44,8 @@ pub fn build(
             }
         }
     });
-    let repositories = RepositoriesView::new(&ctx, &scan, open_in_explorer);
-    let settings = SettingsView::new(&ctx, &scan);
+    let repositories = RepositoriesView::new(&ctx, &scan, &remote_refresh, open_in_explorer);
+    let settings = SettingsView::new(&ctx, &scan, &remote_refresh);
 
     let pages = gtk::Stack::builder().hexpand(true).vexpand(true).build();
     for section in Section::ALL {
@@ -117,6 +119,7 @@ pub fn build(
     register_actions(app, &window, &sidebar, &enter_section);
     select_section(&sidebar, START_SECTION);
     scan_on_launch_if_enabled(&ctx, &scan);
+    schedule_remote_refresh(&ctx, &remote_refresh);
     window
 }
 
@@ -217,6 +220,19 @@ fn scan_on_launch_if_enabled(ctx: &UiContext, scan: &ScanController) {
         move |result| match result {
             Ok(preferences) if preferences.scan_on_launch => scan.start(),
             Ok(_) => {}
+            Err(error) => tracing::warn!(%error, "could not read preferences"),
+        },
+    );
+}
+
+/// Applies the person's chosen automatic refresh interval (off by default).
+/// Nothing is requested from GitHub until the first interval has elapsed.
+fn schedule_remote_refresh(ctx: &UiContext, refresh: &RemoteRefreshController) {
+    let refresh = refresh.clone();
+    ctx.call(
+        |services| services.preferences.load(),
+        move |result| match result {
+            Ok(preferences) => refresh.set_interval_minutes(preferences.github_refresh_minutes),
             Err(error) => tracing::warn!(%error, "could not read preferences"),
         },
     );

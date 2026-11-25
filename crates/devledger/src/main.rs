@@ -5,18 +5,22 @@ use std::sync::Arc;
 
 use devledger_application::AppServices;
 use devledger_application::discovery::{DiscoveryConfig, DiscoveryService};
+use devledger_application::fetch::FetchService;
 use devledger_application::github::GitHubAccountService;
 use devledger_application::history::HistoryService;
-use devledger_application::ports::{Clock, GitHubAuthApi};
+use devledger_application::ports::{Clock, GitHubApi, GitHubAuthApi};
 use devledger_application::preferences::PreferencesService;
 use devledger_application::projects::ProjectService;
+use devledger_application::remote::RemoteInventoryService;
 use devledger_application::repositories::RepositoryService;
 use devledger_application::status::StatusService;
 use devledger_infrastructure::clock::SystemClock;
 use devledger_infrastructure::credentials;
 use devledger_infrastructure::discovery::FsScanner;
 use devledger_infrastructure::git::{GitCli, GitCliConfig};
-use devledger_infrastructure::github::{GitHubAuthClient, GitHubEndpoints, UnavailableGitHub};
+use devledger_infrastructure::github::{
+    GitHubAuthClient, GitHubEndpoints, GitHubRestClient, UnavailableGitHub,
+};
 use devledger_infrastructure::logging;
 use devledger_infrastructure::paths::AppDirs;
 use devledger_infrastructure::persistence::SqliteStore;
@@ -58,18 +62,29 @@ fn github_endpoints() -> GitHubEndpoints {
     }
 }
 
-fn github_api() -> Arc<dyn GitHubAuthApi> {
+/// The two GitHub clients (sign-in and repository listing). Both are the
+/// "unavailable" stand-in if either cannot be set up, so GitHub features turn
+/// off together rather than half-working.
+fn github_clients(endpoints: &GitHubEndpoints) -> (Arc<dyn GitHubAuthApi>, Arc<dyn GitHubApi>) {
     let scope = std::env::var("DEVLEDGER_GITHUB_SCOPE").ok();
-    match GitHubAuthClient::new(github_endpoints(), github_client_id(), scope) {
-        Ok(client) => Arc::new(client),
-        Err(error) => {
+    let auth = GitHubAuthClient::new(endpoints.clone(), github_client_id(), scope);
+    let rest = GitHubRestClient::new(endpoints.clone());
+    match (auth, rest) {
+        (Ok(auth), Ok(rest)) => (Arc::new(auth), Arc::new(rest)),
+        (Err(error), _) | (_, Err(error)) => {
             tracing::error!(%error, "could not set up the GitHub client; GitHub features are off");
-            Arc::new(UnavailableGitHub)
+            (Arc::new(UnavailableGitHub), Arc::new(UnavailableGitHub))
         }
     }
 }
 
 fn main() -> ExitCode {
+    // Git runs this same program to ask for a credential during a fetch
+    // (see ADR 0012). That must happen before anything else, and silently.
+    if let Some(code) = devledger_infrastructure::git::askpass::run_if_requested() {
+        return code;
+    }
+
     if let Err(error) = logging::init() {
         eprintln!("failed to initialise logging: {error}");
         return ExitCode::FAILURE;
@@ -109,7 +124,12 @@ fn main() -> ExitCode {
     };
 
     // Git is optional: without it the app still works from local data.
-    let git = Arc::new(GitCli::new(GitCliConfig::default()));
+    let endpoints = github_endpoints();
+    let git = Arc::new(GitCli::new(GitCliConfig {
+        // A fetch offers the GitHub token to this origin and no other.
+        github_origin: Some(endpoints.web().to_owned()),
+        ..GitCliConfig::default()
+    }));
     match runtime.block_on(git.verify()) {
         Ok(version) => tracing::info!(%version, "Git is available"),
         Err(error) => tracing::warn!(%error, "Git features will be unavailable"),
@@ -127,6 +147,8 @@ fn main() -> ExitCode {
 
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
     let scanner = Arc::new(FsScanner::default());
+    let (github_auth, github_rest) = github_clients(&endpoints);
+    let github = GitHubAccountService::new(github_auth, secrets, store.clone());
     let services = AppServices {
         projects: ProjectService::new(store.clone(), store.clone(), store.clone(), clock.clone()),
         repositories: RepositoryService::new(store.clone(), store.clone(), clock.clone()),
@@ -139,10 +161,18 @@ fn main() -> ExitCode {
             clock.clone(),
             DiscoveryConfig::default(),
         ),
-        status: StatusService::new(git.clone(), scanner, clock, STATUS_CONCURRENCY),
+        status: StatusService::new(git.clone(), scanner, clock.clone(), STATUS_CONCURRENCY),
+        fetch: FetchService::new(git.clone(), git.clone(), github.clone(), clock.clone()),
         history: HistoryService::new(git),
         preferences: PreferencesService::new(store.clone()),
-        github: GitHubAccountService::new(github_api(), secrets, store),
+        remote: RemoteInventoryService::new(
+            github.clone(),
+            github_rest,
+            store.clone(),
+            store.clone(),
+            clock,
+        ),
+        github,
     };
 
     devledger_ui::run(runtime.handle().clone(), services)
