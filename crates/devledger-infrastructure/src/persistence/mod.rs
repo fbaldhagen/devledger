@@ -13,6 +13,7 @@ mod links;
 mod migrations;
 mod preferences;
 mod projects;
+mod remote;
 mod repositories;
 
 use std::path::Path;

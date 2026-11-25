@@ -49,6 +49,7 @@ fn github_repo(name: &str, remote_id: &str) -> Repository {
         visibility: Some(Visibility::Private),
         default_branch: Some("main".to_owned()),
         last_synced_at: Some(ts(500)),
+        details: None,
     });
     repo
 }
