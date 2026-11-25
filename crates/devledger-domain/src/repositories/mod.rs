@@ -12,4 +12,4 @@ pub use name::{MAX_REPOSITORY_NAME_LEN, RepositoryName};
 pub use provider::{Provider, Visibility};
 pub use relationship::{OwnerKind, RemoteRelationship};
 pub use remote_url::GitHubRef;
-pub use repository::{RemoteRepository, Repository, RepositoryId};
+pub use repository::{RemoteDetails, RemoteRepository, Repository, RepositoryId};

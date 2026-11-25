@@ -1,5 +1,5 @@
 use crate::common::{Id, Timestamp};
-use crate::repositories::{Provider, RepositoryName, Visibility};
+use crate::repositories::{OwnerKind, Provider, RemoteRelationship, RepositoryName, Visibility};
 
 pub type RepositoryId = Id<Repository>;
 
@@ -29,7 +29,48 @@ pub struct RemoteRepository {
     pub url: Option<String>,
     pub visibility: Option<Visibility>,
     pub default_branch: Option<String>,
+    /// When the provider last confirmed this repository exists and is visible
+    /// to the signed-in account. Older than the last complete synchronisation
+    /// means it was not listed then (deleted, renamed away, or access lost).
     pub last_synced_at: Option<Timestamp>,
+    /// What a synchronisation learned; `None` while the repository is known
+    /// only from a checkout's remote URL.
+    pub details: Option<RemoteDetails>,
+}
+
+/// Provider-reported facts about a remote repository, as of its last
+/// synchronisation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteDetails {
+    /// The provider's own description. Kept apart from
+    /// [`Repository::description`], which belongs to the person using
+    /// DevLedger and is never overwritten by a synchronisation.
+    pub description: Option<String>,
+    pub language: Option<String>,
+    pub is_fork: bool,
+    pub is_archived: bool,
+    pub pushed_at: Option<Timestamp>,
+    pub owner_kind: OwnerKind,
+    pub owner_id: u64,
+}
+
+impl RemoteRepository {
+    /// How the account `account_id` relates to this repository, when that is
+    /// known: an organisation's repository is an organisation's whatever the
+    /// account, while telling "owned" from "someone else's" needs the account.
+    #[must_use]
+    pub fn relationship(&self, account_id: Option<u64>) -> Option<RemoteRelationship> {
+        let details = self.details.as_ref()?;
+        match (details.owner_kind, account_id) {
+            (OwnerKind::Organization, _) => Some(RemoteRelationship::Organization),
+            (OwnerKind::User, Some(account)) => Some(RemoteRelationship::classify(
+                OwnerKind::User,
+                details.owner_id,
+                account,
+            )),
+            (OwnerKind::User, None) => None,
+        }
+    }
 }
 
 impl Repository {
@@ -50,6 +91,49 @@ impl Repository {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn remote(owner_kind: OwnerKind, owner_id: u64) -> RemoteRepository {
+        RemoteRepository {
+            provider: Provider::GitHub,
+            remote_id: Some("1".to_owned()),
+            owner: "o".to_owned(),
+            url: None,
+            visibility: None,
+            default_branch: None,
+            last_synced_at: None,
+            details: Some(RemoteDetails {
+                description: None,
+                language: None,
+                is_fork: false,
+                is_archived: false,
+                pushed_at: None,
+                owner_kind,
+                owner_id,
+            }),
+        }
+    }
+
+    #[test]
+    fn relationship_needs_details_and_for_users_the_account() {
+        let user = remote(OwnerKind::User, 7);
+        assert_eq!(user.relationship(Some(7)), Some(RemoteRelationship::Owned));
+        assert_eq!(user.relationship(Some(8)), Some(RemoteRelationship::Other));
+        assert_eq!(user.relationship(None), None);
+
+        let org = remote(OwnerKind::Organization, 7);
+        assert_eq!(
+            org.relationship(None),
+            Some(RemoteRelationship::Organization)
+        );
+        assert_eq!(
+            org.relationship(Some(7)),
+            Some(RemoteRelationship::Organization)
+        );
+
+        let mut unsynced = remote(OwnerKind::User, 7);
+        unsynced.details = None;
+        assert_eq!(unsynced.relationship(Some(7)), None);
+    }
 
     #[test]
     fn new_local_repository_has_no_remote() {
