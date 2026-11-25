@@ -85,9 +85,8 @@ the account id, so it follows the account rather than an opinion saved earlier.
 
 ## Consequences
 
-- Nothing consumes the port yet; slice C adds the sync service, the page cache
-  table, new `repositories` columns and the UI. Until then this is tested only
-  against the local mock server.
+- The sync service, page cache and UI that consume this port are described in
+  [ADR 0012](0012-remote-inventory-and-fetch.md).
 - A listing is up to 50 sequential requests; that cap is a constant in
   `ListingConfig` and reported as `Truncated`, not silent.
 - GitHub Enterprise Server is reachable through `GitHubEndpoints::custom` but

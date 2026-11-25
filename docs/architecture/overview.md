@@ -75,7 +75,9 @@ modules (`geometry`, `palette`, `text`).
 
 See [ADR 0010](../decisions/0010-credentials-and-github-sign-in.md) (sign-in and
 credentials) and [ADR 0011](../decisions/0011-github-repository-listing.md)
-(repository listing). `GitHubAuthApi` and `GitHubApi` are async ports;
+(repository listing), [ADR 0012](../decisions/0012-remote-inventory-and-fetch.md)
+(inventory, refresh policy and fetch). `GitHubAuthApi`, `GitHubApi` and `GitFetch`
+are async ports;
 `GitHubAuthClient` and `GitHubRestClient` implement them and share one hardened
 HTTP setup (`infrastructure/github/http.rs`).
 
