@@ -2,8 +2,8 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use devledger_domain::common::Timestamp;
@@ -21,9 +21,11 @@ use crate::cancel::CancelToken;
 use crate::ports::{
     ArchiveFilter, BoxFuture, CheckoutState, CheckoutStore, Clock, CredentialError,
     CredentialResult, CredentialStore, DeviceCode, DevicePoll, DiscoverySettingsStore, GitClient,
-    GitError, GitHistory, GitHubAccountInfo, GitHubAuthApi, GitHubError, GitHubResult, GitResult,
-    LogRequest, ParentChoice, PreferencesStore, ProjectLinkStore, ProjectStore, RepositoryScanner,
-    RepositoryStore, ScanReport, ScanRequest, SecretToken, StorageKind, StoreError, StoreResult,
+    GitError, GitFetch, GitHistory, GitHubAccountInfo, GitHubApi, GitHubAuthApi, GitHubError,
+    GitHubResult, GitResult, ListingPage, ListingUpdate, LogRequest, ParentChoice,
+    PreferencesStore, ProjectLinkStore, ProjectStore, RemoteInventoryStore, RemoteSyncState,
+    RepositoryListing, RepositoryScanner, RepositoryStore, ScanReport, ScanRequest, SecretToken,
+    StorageKind, StoreError, StoreResult,
 };
 
 /// A clock that advances by one millisecond on every read.
@@ -46,6 +48,8 @@ struct State {
     exclusions: Vec<DiscoveryExclusion>,
     touched: Vec<LocalCheckoutId>,
     preferences: HashMap<String, String>,
+    sync: Option<RemoteSyncState>,
+    pages: Vec<ListingPage>,
 }
 
 /// Implements every store port; mirrors the contract documented on the traits.
@@ -752,6 +756,182 @@ impl GitHubAuthApi for FakeGitHub {
                 .get(token.expose())
                 .cloned()
                 .unwrap_or(Err(GitHubError::Unauthorized))
+        })
+    }
+}
+
+/// A clock the test moves by hand.
+#[derive(Debug, Default)]
+pub struct ManualClock(AtomicI64);
+
+impl ManualClock {
+    pub fn at(millis: i64) -> Self {
+        Self(AtomicI64::new(millis))
+    }
+
+    pub fn set(&self, millis: i64) {
+        self.0.store(millis, Ordering::SeqCst);
+    }
+}
+
+impl Clock for ManualClock {
+    fn now(&self) -> Timestamp {
+        Timestamp::from_unix_millis(self.0.load(Ordering::SeqCst))
+    }
+}
+
+impl RemoteInventoryStore for InMemoryStore {
+    fn load_sync_state(&self, provider: Provider) -> StoreResult<RemoteSyncState> {
+        Ok(self
+            .state()
+            .sync
+            .clone()
+            .unwrap_or_else(|| RemoteSyncState::never(provider)))
+    }
+
+    fn load_listing_pages(
+        &self,
+        _provider: Provider,
+        account_id: u64,
+    ) -> StoreResult<Vec<ListingPage>> {
+        let state = self.state();
+        let belongs = state.sync.as_ref().and_then(|sync| sync.account_id) == Some(account_id);
+        Ok(if belongs {
+            state.pages.clone()
+        } else {
+            Vec::new()
+        })
+    }
+
+    fn apply_listing(&self, update: &ListingUpdate) -> StoreResult<()> {
+        let mut state = self.state();
+        // Validate everything first: all or nothing, like a transaction.
+        let taken = |state: &State, id: &str, except: Option<RepositoryId>| {
+            state.repositories.values().any(|repository| {
+                Some(repository.id) != except
+                    && repository
+                        .remote
+                        .as_ref()
+                        .and_then(|remote| remote.remote_id.as_deref())
+                        == Some(id)
+            })
+        };
+        for repository in &update.insert {
+            let id = repository
+                .remote
+                .as_ref()
+                .and_then(|remote| remote.remote_id.as_deref());
+            if id.is_some_and(|id| taken(&state, id, None)) {
+                return Err(StoreError::Conflict {
+                    reason: "a repository with this remote id already exists",
+                });
+            }
+        }
+        for repository in &update.update {
+            if !state.repositories.contains_key(&repository.id) {
+                return Err(StoreError::NotFound {
+                    entity: "repository",
+                });
+            }
+        }
+        for repository in update.insert.iter().chain(&update.update) {
+            state.repositories.insert(repository.id, repository.clone());
+        }
+        state.pages = update.pages.clone();
+        state.sync = Some(update.state.clone());
+        Ok(())
+    }
+
+    fn save_sync_state(&self, new_state: &RemoteSyncState) -> StoreResult<()> {
+        self.state().sync = Some(new_state.clone());
+        Ok(())
+    }
+
+    fn clear_listing_cache(&self, _provider: Provider) -> StoreResult<()> {
+        let mut state = self.state();
+        state.pages.clear();
+        if let Some(sync) = state.sync.as_mut() {
+            sync.account_id = None;
+        }
+        Ok(())
+    }
+}
+
+/// A `GitHubApi` double that returns scripted listings and can be held
+/// mid-call.
+#[derive(Debug, Default)]
+pub struct FakeGitHubApi {
+    pub listings: Mutex<VecDeque<GitHubResult<RepositoryListing>>>,
+    /// How many pages each call was offered from the cache.
+    pub offered: Mutex<Vec<usize>>,
+    /// When set, a call waits here until the test releases it.
+    pub gate: Option<Arc<tokio::sync::Notify>>,
+    /// Signalled when a call has started (so a test can act "during" it).
+    pub started: Arc<tokio::sync::Notify>,
+}
+
+impl FakeGitHubApi {
+    pub fn returning(listings: Vec<GitHubResult<RepositoryListing>>) -> Self {
+        Self {
+            listings: Mutex::new(listings.into()),
+            ..Self::default()
+        }
+    }
+
+    pub fn calls(&self) -> usize {
+        self.offered.lock().unwrap().len()
+    }
+}
+
+impl GitHubApi for FakeGitHubApi {
+    fn list_repositories<'a>(
+        &'a self,
+        _token: &'a SecretToken,
+        previous: &'a [ListingPage],
+    ) -> BoxFuture<'a, GitHubResult<RepositoryListing>> {
+        Box::pin(async move {
+            self.offered.lock().unwrap().push(previous.len());
+            self.started.notify_one();
+            if let Some(gate) = &self.gate {
+                gate.notified().await;
+            }
+            self.listings
+                .lock()
+                .unwrap()
+                .pop_front()
+                .unwrap_or(Err(GitHubError::Network))
+        })
+    }
+}
+
+/// A `GitFetch` double that records calls and can be held mid-fetch.
+#[derive(Debug, Default)]
+pub struct FakeFetch {
+    /// `(path, remote, token offered)` for every call.
+    pub calls: Mutex<Vec<(PathBuf, String, Option<String>)>>,
+    pub result: Mutex<Option<GitResult<()>>>,
+    pub gate: Option<Arc<tokio::sync::Notify>>,
+    pub started: Arc<tokio::sync::Notify>,
+}
+
+impl GitFetch for FakeFetch {
+    fn fetch<'a>(
+        &'a self,
+        root: &'a Path,
+        remote: &'a str,
+        token: Option<&'a SecretToken>,
+    ) -> BoxFuture<'a, GitResult<()>> {
+        Box::pin(async move {
+            self.calls.lock().unwrap().push((
+                root.to_owned(),
+                remote.to_owned(),
+                token.map(|t| t.expose().to_owned()),
+            ));
+            self.started.notify_one();
+            if let Some(gate) = &self.gate {
+                gate.notified().await;
+            }
+            self.result.lock().unwrap().clone().unwrap_or(Ok(()))
         })
     }
 }

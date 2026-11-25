@@ -2,7 +2,9 @@
 
 mod service;
 
-pub use service::{AccountState, AccountStatus, DeviceChallenge, GitHubAccountService};
+pub use service::{
+    AccountState, AccountStatus, DeviceChallenge, GitHubAccountService, GitHubSession,
+};
 
 #[cfg(test)]
 mod tests;

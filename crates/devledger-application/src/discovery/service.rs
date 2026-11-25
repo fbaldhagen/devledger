@@ -395,6 +395,7 @@ fn new_repository(path: &Path, github: Option<&GitHubRef>, now: Timestamp) -> Re
                 visibility: None,
                 default_branch: None,
                 last_synced_at: None,
+                details: None,
             });
             repository
         }

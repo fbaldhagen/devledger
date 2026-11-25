@@ -16,6 +16,9 @@ use crate::ports::{
 const CREDENTIAL_ACCOUNT: &str = "github";
 /// Non-secret: which account is signed in (shown in the UI).
 const LOGIN_PREFERENCE: &str = "github.login";
+/// Non-secret: GitHub's numeric id of the signed-in account. Unlike the login
+/// it survives renames, and it is how "owned by me" is told from "shared".
+const ACCOUNT_ID_PREFERENCE: &str = "github.account_id";
 
 /// How often cancellation is noticed while waiting between polls.
 const WAIT_SLICE: Duration = Duration::from_millis(500);
@@ -37,6 +40,15 @@ pub struct AccountStatus {
     pub storage: StorageKind,
     /// Whether "sign in with a device code" can be offered.
     pub device_flow_available: bool,
+}
+
+/// A signed-in GitHub account, with the token to act as it. Never logged: the
+/// token's own `Debug` is redacted.
+#[derive(Debug, Clone)]
+pub struct GitHubSession {
+    pub token: SecretToken,
+    pub account_id: u64,
+    pub login: String,
 }
 
 /// A device sign-in in progress: what to show the person.
@@ -121,6 +133,68 @@ impl GitHubAccountService {
         })
     }
 
+    /// The signed-in account and its token, or `None` when signed out.
+    ///
+    /// The account's numeric id is remembered at sign-in; for a sign-in made
+    /// before that was recorded it is asked of GitHub once and remembered.
+    pub async fn session(&self) -> ApplicationResult<Option<GitHubSession>> {
+        let inner = Arc::clone(&self.inner);
+        let stored = blocking(move || -> ApplicationResult<_> {
+            let login = inner
+                .preferences
+                .get_preference(LOGIN_PREFERENCE)?
+                .filter(|login| !login.is_empty());
+            let token = inner.credentials.load(CREDENTIAL_ACCOUNT)?;
+            let id = inner
+                .preferences
+                .get_preference(ACCOUNT_ID_PREFERENCE)?
+                .and_then(|id| id.parse::<u64>().ok());
+            Ok((login, token, id))
+        })
+        .await??;
+
+        let (Some(login), Some(token)) = (stored.0, stored.1) else {
+            return Ok(None);
+        };
+        let account_id = if let Some(id) = stored.2 {
+            id
+        } else {
+            let account = self.inner.api.account(&token).await?;
+            let inner = Arc::clone(&self.inner);
+            let id = account.id;
+            blocking(move || {
+                inner
+                    .preferences
+                    .set_preference(ACCOUNT_ID_PREFERENCE, &id.to_string())
+            })
+            .await??;
+            id
+        };
+        Ok(Some(GitHubSession {
+            token,
+            account_id,
+            login,
+        }))
+    }
+
+    /// The saved token, if signed in. Blocking only on the keyring; never
+    /// contacts GitHub, so it works offline (a fetch of a public or SSH
+    /// remote must not depend on the network being up for sign-in).
+    pub async fn token(&self) -> ApplicationResult<Option<SecretToken>> {
+        let inner = Arc::clone(&self.inner);
+        blocking(move || -> ApplicationResult<_> {
+            let signed_in = inner
+                .preferences
+                .get_preference(LOGIN_PREFERENCE)?
+                .is_some_and(|login| !login.is_empty());
+            if !signed_in {
+                return Ok(None);
+            }
+            Ok(inner.credentials.load(CREDENTIAL_ACCOUNT)?)
+        })
+        .await?
+    }
+
     /// Starts a device sign-in and returns the code to show.
     pub async fn begin_device_sign_in(&self) -> ApplicationResult<DeviceChallenge> {
         let code = self.inner.api.request_device_code().await?;
@@ -180,6 +254,9 @@ impl GitHubAccountService {
         self.inner
             .preferences
             .set_preference(LOGIN_PREFERENCE, "")?;
+        self.inner
+            .preferences
+            .set_preference(ACCOUNT_ID_PREFERENCE, "")?;
         Ok(())
     }
 
@@ -190,9 +267,14 @@ impl GitHubAccountService {
 
         let inner = Arc::clone(&self.inner);
         let login = account.login.clone();
+        let account_id = account.id.to_string();
         blocking(move || -> ApplicationResult<()> {
             inner.credentials.save(CREDENTIAL_ACCOUNT, &token)?;
-            if let Err(error) = inner.preferences.set_preference(LOGIN_PREFERENCE, &login) {
+            let remembered = inner
+                .preferences
+                .set_preference(ACCOUNT_ID_PREFERENCE, &account_id)
+                .and_then(|()| inner.preferences.set_preference(LOGIN_PREFERENCE, &login));
+            if let Err(error) = remembered {
                 // Do not leave a token behind that the app does not know about.
                 let _ = inner.credentials.delete(CREDENTIAL_ACCOUNT);
                 return Err(error.into());
