@@ -13,6 +13,7 @@ gtk4.workspace = true
 pangocairo.workspace = true
 tokio.workspace = true
 tracing.workspace = true
+pulldown-cmark.workspace = true
 
 [lints]
 workspace = true
