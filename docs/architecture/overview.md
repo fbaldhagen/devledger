@@ -71,6 +71,13 @@ See [ADR 0009](../decisions/0009-git-explorer-ui.md). `CommitList` is a
 virtualised drawing surface; what it draws is decided by pure, tested
 modules (`geometry`, `palette`, `text`).
 
+## Journal
+
+See [ADR 0013](../decisions/0013-engineering-journal.md). `JournalEntry` and its
+validated fields are domain types; `JournalService` (synchronous, over SQLite)
+creates, revises, deletes and lists them; `ui/src/markdown.rs` turns Markdown
+into a safe, GTK-free document that `markdown_view.rs` draws.
+
 ## GitHub
 
 See [ADR 0010](../decisions/0010-credentials-and-github-sign-in.md) (sign-in and
