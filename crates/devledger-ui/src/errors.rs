@@ -6,8 +6,42 @@ use devledger_application::ApplicationError;
 use devledger_application::ports::{CredentialError, GitHubError};
 use devledger_domain::common::NameError;
 use devledger_domain::common::PathError;
+use devledger_domain::journal::JournalError;
 
 use crate::text::sentence;
+
+/// What to tell the person when a journal entry cannot be saved.
+fn journal_message(error: &JournalError) -> String {
+    match error {
+        JournalError::EmptyTitle => "Give the entry a title.".to_owned(),
+        JournalError::TitleTooLong { max } => {
+            format!("The title is too long. Use at most {max} characters.")
+        }
+        JournalError::TitleControlCharacters => {
+            "The title must be a single line without control characters.".to_owned()
+        }
+        JournalError::BodyTooLarge { max } => {
+            format!("The entry is too large. The limit is {} KiB.", max / 1024)
+        }
+        JournalError::BodyNul => {
+            "The entry contains a NUL character, which cannot be stored.".to_owned()
+        }
+        JournalError::EmptyTag => "A tag cannot be empty.".to_owned(),
+        JournalError::TagTooLong { max } => {
+            format!("A tag is too long. Use at most {max} characters.")
+        }
+        JournalError::TagCharacters => {
+            "Tags cannot contain commas or control characters.".to_owned()
+        }
+        JournalError::TooManyTags { max } => format!("Use at most {max} tags."),
+        JournalError::InvalidCommit => {
+            "A commit reference is 7 to 64 hexadecimal characters (0–9, a–f).".to_owned()
+        }
+        JournalError::InvalidBranch => {
+            "That is not a usable branch name (no spaces, “..”, or leading “-”).".to_owned()
+        }
+    }
+}
 
 /// Returns a short, actionable message suitable for showing in the UI.
 ///
@@ -28,6 +62,7 @@ pub fn user_message(error: &ApplicationError) -> String {
         ApplicationError::InvalidPath(PathError::ContainsParentDirectory) => {
             "The folder path must not contain “..”.".to_owned()
         }
+        ApplicationError::Journal(error) => journal_message(error),
         ApplicationError::Git(error) => sentence(&error.to_string()),
         ApplicationError::GitHub(error) => github_message(error),
         ApplicationError::Credentials(CredentialError::Unavailable) => {
@@ -94,6 +129,37 @@ fn wait_text(wait: Duration) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_journal_problem_gets_a_specific_sentence() {
+        let problems = [
+            JournalError::EmptyTitle,
+            JournalError::TitleTooLong { max: 200 },
+            JournalError::TitleControlCharacters,
+            JournalError::BodyTooLarge { max: 1_048_576 },
+            JournalError::BodyNul,
+            JournalError::EmptyTag,
+            JournalError::TagTooLong { max: 40 },
+            JournalError::TagCharacters,
+            JournalError::TooManyTags { max: 20 },
+            JournalError::InvalidCommit,
+            JournalError::InvalidBranch,
+        ];
+        let messages: Vec<String> = problems
+            .into_iter()
+            .map(|p| user_message(&ApplicationError::Journal(p)))
+            .collect();
+        for message in &messages {
+            assert!(message.ends_with('.') && message.len() > 10, "{message}");
+        }
+        let distinct: std::collections::HashSet<_> = messages.iter().collect();
+        assert_eq!(
+            distinct.len(),
+            messages.len(),
+            "each problem reads differently"
+        );
+        assert!(messages[3].contains("1024 KiB"), "{}", messages[3]);
+    }
 
     #[test]
     fn explains_name_problems() {

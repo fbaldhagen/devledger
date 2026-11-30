@@ -8,6 +8,7 @@ use devledger_application::discovery::{DiscoveryConfig, DiscoveryService};
 use devledger_application::fetch::FetchService;
 use devledger_application::github::GitHubAccountService;
 use devledger_application::history::HistoryService;
+use devledger_application::journal::JournalService;
 use devledger_application::ports::{Clock, GitHubApi, GitHubAuthApi};
 use devledger_application::preferences::PreferencesService;
 use devledger_application::projects::ProjectService;
@@ -163,6 +164,7 @@ fn main() -> ExitCode {
         ),
         status: StatusService::new(git.clone(), scanner, clock.clone(), STATUS_CONCURRENCY),
         fetch: FetchService::new(git.clone(), git.clone(), github.clone(), clock.clone()),
+        journal: JournalService::new(store.clone(), clock.clone()),
         history: HistoryService::new(git),
         preferences: PreferencesService::new(store.clone()),
         remote: RemoteInventoryService::new(

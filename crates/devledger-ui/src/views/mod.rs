@@ -1,11 +1,13 @@
 //! The content views behind each navigation section.
 
 mod github_section;
+mod journal;
 mod placeholder;
 mod projects;
 mod repositories;
 mod settings;
 
+pub use journal::JournalView;
 pub use placeholder::placeholder;
 pub use projects::ProjectsView;
 pub use repositories::RepositoriesView;
