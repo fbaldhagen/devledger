@@ -26,6 +26,10 @@ const MIGRATIONS: &[Migration] = &[
         version: 4,
         sql: include_str!("migrations/0004_remote_inventory.sql"),
     },
+    Migration {
+        version: 5,
+        sql: include_str!("migrations/0005_journal.sql"),
+    },
 ];
 
 /// Schema version produced by the newest migration.
