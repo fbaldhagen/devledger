@@ -12,6 +12,7 @@ use devledger_domain::git::{
     BranchComparison, CommitDetails, CommitId, CommitSummary, DiffSource, FileChange, FileDiff,
     GitRef, GitRemote, GitVersion, RepositorySnapshot, WorkingTreeChanges,
 };
+use devledger_domain::journal::{JournalEntry, JournalEntryId, Tag};
 use devledger_domain::projects::{Project, ProjectId, ProjectRepositoryLink};
 use devledger_domain::repositories::{
     LocalCheckout, LocalCheckoutId, Provider, Repository, RepositoryId,
@@ -22,10 +23,10 @@ use crate::ports::{
     ArchiveFilter, BoxFuture, CheckoutState, CheckoutStore, Clock, CredentialError,
     CredentialResult, CredentialStore, DeviceCode, DevicePoll, DiscoverySettingsStore, GitClient,
     GitError, GitFetch, GitHistory, GitHubAccountInfo, GitHubApi, GitHubAuthApi, GitHubError,
-    GitHubResult, GitResult, ListingPage, ListingUpdate, LogRequest, ParentChoice,
+    GitHubResult, GitResult, JournalStore, ListingPage, ListingUpdate, LogRequest, ParentChoice,
     PreferencesStore, ProjectLinkStore, ProjectStore, RemoteInventoryStore, RemoteSyncState,
     RepositoryListing, RepositoryScanner, RepositoryStore, ScanReport, ScanRequest, SecretToken,
-    StorageKind, StoreError, StoreResult,
+    StorageKind, StoreError, StoreResult, TagCount,
 };
 
 /// A clock that advances by one millisecond on every read.
@@ -50,6 +51,7 @@ struct State {
     preferences: HashMap<String, String>,
     sync: Option<RemoteSyncState>,
     pages: Vec<ListingPage>,
+    journal: HashMap<JournalEntryId, JournalEntry>,
 }
 
 /// Implements every store port; mirrors the contract documented on the traits.
@@ -933,5 +935,88 @@ impl GitFetch for FakeFetch {
             }
             self.result.lock().unwrap().clone().unwrap_or(Ok(()))
         })
+    }
+}
+
+impl InMemoryStore {
+    /// Whether the entry's project and repository exist (the database would
+    /// refuse it otherwise).
+    fn journal_links_exist(state: &State, entry: &JournalEntry) -> bool {
+        entry
+            .project
+            .is_none_or(|id| state.projects.contains_key(&id))
+            && entry
+                .repository
+                .is_none_or(|id| state.repositories.contains_key(&id))
+    }
+}
+
+impl JournalStore for InMemoryStore {
+    fn insert_entry(&self, entry: &JournalEntry) -> StoreResult<()> {
+        let mut state = self.state();
+        if !Self::journal_links_exist(&state, entry) {
+            return Err(StoreError::Conflict {
+                reason: "the project or repository does not exist",
+            });
+        }
+        state.journal.insert(entry.id, entry.clone());
+        Ok(())
+    }
+
+    fn update_entry(&self, entry: &JournalEntry) -> StoreResult<()> {
+        let mut state = self.state();
+        if !state.journal.contains_key(&entry.id) {
+            return Err(StoreError::NotFound {
+                entity: "journal entry",
+            });
+        }
+        if !Self::journal_links_exist(&state, entry) {
+            return Err(StoreError::Conflict {
+                reason: "the project or repository does not exist",
+            });
+        }
+        state.journal.insert(entry.id, entry.clone());
+        Ok(())
+    }
+
+    fn delete_entry(&self, id: JournalEntryId) -> StoreResult<()> {
+        self.state()
+            .journal
+            .remove(&id)
+            .map(|_| ())
+            .ok_or(StoreError::NotFound {
+                entity: "journal entry",
+            })
+    }
+
+    fn get_entry(&self, id: JournalEntryId) -> StoreResult<Option<JournalEntry>> {
+        Ok(self.state().journal.get(&id).cloned())
+    }
+
+    fn list_entries(&self) -> StoreResult<Vec<JournalEntry>> {
+        let mut entries: Vec<JournalEntry> = self.state().journal.values().cloned().collect();
+        entries.sort_by(|a, b| {
+            b.updated_at
+                .cmp(&a.updated_at)
+                .then_with(|| b.id.to_string().cmp(&a.id.to_string()))
+        });
+        Ok(entries)
+    }
+
+    fn list_tags(&self) -> StoreResult<Vec<TagCount>> {
+        let mut counts: HashMap<Tag, u32> = HashMap::new();
+        for tag in self.state().journal.values().flat_map(|e| e.tags.iter()) {
+            *counts.entry(tag.clone()).or_default() += 1;
+        }
+        let mut counted: Vec<TagCount> = counts
+            .into_iter()
+            .map(|(tag, entries)| TagCount { tag, entries })
+            .collect();
+        counted.sort_by(|a, b| {
+            b.entries
+                .cmp(&a.entries)
+                .then_with(|| a.tag.as_str().cmp(b.tag.as_str()))
+        });
+        Ok(counted)
     }
 }

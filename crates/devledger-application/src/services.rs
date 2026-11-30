@@ -2,6 +2,7 @@ use crate::discovery::DiscoveryService;
 use crate::fetch::FetchService;
 use crate::github::GitHubAccountService;
 use crate::history::HistoryService;
+use crate::journal::JournalService;
 use crate::preferences::PreferencesService;
 use crate::projects::ProjectService;
 use crate::remote::RemoteInventoryService;
@@ -18,6 +19,7 @@ pub struct AppServices {
     pub discovery: DiscoveryService,
     pub status: StatusService,
     pub history: HistoryService,
+    pub journal: JournalService,
     pub fetch: FetchService,
     pub github: GitHubAccountService,
     pub remote: RemoteInventoryService,

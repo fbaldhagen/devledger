@@ -16,6 +16,7 @@ pub mod error;
 pub mod fetch;
 pub mod github;
 pub mod history;
+pub mod journal;
 pub mod ports;
 pub mod preferences;
 pub mod projects;

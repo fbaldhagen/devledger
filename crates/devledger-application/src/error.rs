@@ -21,6 +21,10 @@ pub enum ApplicationError {
     #[error("invalid path: {0}")]
     InvalidPath(#[from] PathError),
 
+    /// A journal entry breaks a domain rule.
+    #[error("invalid journal entry: {0}")]
+    Journal(#[from] devledger_domain::journal::JournalError),
+
     /// GitHub could not do what was asked.
     #[error(transparent)]
     GitHub(#[from] GitHubError),

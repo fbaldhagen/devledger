@@ -6,6 +6,7 @@ mod git;
 mod github_api;
 mod github_auth;
 mod history;
+mod journal_store;
 mod remote_store;
 mod scanner;
 mod store;
@@ -22,6 +23,7 @@ pub use github_auth::{
     DeviceCode, DevicePoll, GitHubAccountInfo, GitHubAuthApi, GitHubError, GitHubResult,
 };
 pub use history::{GitHistory, HistorySelection, LogRequest, MAX_LOG_REQUEST, ParentChoice};
+pub use journal_store::{JournalStore, TagCount};
 pub use remote_store::{
     ListingUpdate, RemoteInventoryStore, RemoteSyncState, SyncFailure, SyncOutcome,
 };
