@@ -6,5 +6,6 @@
 pub mod common;
 pub mod discovery;
 pub mod git;
+pub mod journal;
 pub mod projects;
 pub mod repositories;
