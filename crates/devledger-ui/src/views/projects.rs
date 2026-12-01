@@ -2,14 +2,15 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use devledger_application::ApplicationResult;
-use devledger_application::ports::ArchiveFilter;
+use devledger_application::ports::{ActionScope, ArchiveFilter};
 use devledger_application::projects::LinkedRepository;
+use devledger_domain::next_actions::NextActionInput;
 use devledger_domain::projects::{Project, ProjectId};
 use devledger_domain::repositories::Repository;
 use gtk4 as gtk;
 use gtk4::prelude::*;
 
-use super::{clear_list, heading, parent_window, remote_summary};
+use super::{NextActionsPanel, PanelContext, clear_list, heading, parent_window, remote_summary};
 use crate::components::{
     FieldSpec, FormSpec, MasterList, MasterListConfig, RowContent, present_form, status_page,
 };
@@ -54,7 +55,7 @@ impl ProjectsView {
             empty_title: "No projects yet",
             empty_description: "Create a project to group related repositories, notes and decisions.",
         });
-        let pane = DetailPane::new();
+        let pane = DetailPane::new(ctx);
 
         let paned = gtk::Paned::builder()
             .orientation(gtk::Orientation::Horizontal)
@@ -268,6 +269,14 @@ impl Inner {
         let has_links = !detail.repositories.is_empty();
         pane.links_frame.set_visible(has_links);
         pane.no_links.set_visible(!has_links);
+
+        pane.actions.show(PanelContext {
+            scope: ActionScope::Project(project.id),
+            links: NextActionInput {
+                project: Some(project.id),
+                ..NextActionInput::default()
+            },
+        });
 
         *self.current.borrow_mut() = Some(detail);
         pane.root.set_visible_child_name(DETAIL);
@@ -547,10 +556,11 @@ struct DetailPane {
     links: gtk::ListBox,
     links_frame: gtk::Frame,
     no_links: gtk::Label,
+    actions: NextActionsPanel,
 }
 
 impl DetailPane {
-    fn new() -> Self {
+    fn new(ctx: &UiContext) -> Self {
         let title = gtk::Label::builder()
             .xalign(0.0)
             .hexpand(true)
@@ -615,6 +625,9 @@ impl DetailPane {
         content.append(&heading_row);
         content.append(&no_links);
         content.append(&links_frame);
+        content.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+        let actions = NextActionsPanel::new(ctx);
+        content.append(actions.widget());
 
         let root = gtk::Stack::builder().hexpand(true).vexpand(true).build();
         root.add_named(
@@ -644,6 +657,7 @@ impl DetailPane {
             links,
             links_frame,
             no_links,
+            actions,
         }
     }
 }

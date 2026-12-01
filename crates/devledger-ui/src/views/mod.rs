@@ -3,6 +3,7 @@
 mod decisions;
 mod github_section;
 mod journal;
+mod next_actions;
 mod placeholder;
 mod projects;
 mod repositories;
@@ -10,6 +11,7 @@ mod settings;
 
 pub use decisions::DecisionsView;
 pub use journal::JournalView;
+use next_actions::{NextActionsPanel, PanelContext, compact};
 pub use placeholder::placeholder;
 pub use projects::ProjectsView;
 pub use repositories::RepositoriesView;

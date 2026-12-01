@@ -5,9 +5,10 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use devledger_application::ApplicationResult;
-use devledger_application::ports::ArchiveFilter;
+use devledger_application::ports::{ActionScope, ArchiveFilter};
 use devledger_domain::decisions::{Decision, DecisionId, DecisionInput, DecisionStatus, TextField};
 use devledger_domain::journal::JournalEntryId;
+use devledger_domain::next_actions::NextActionInput;
 use devledger_domain::projects::ProjectId;
 use devledger_domain::repositories::RepositoryId;
 use gtk::gio;
@@ -15,7 +16,7 @@ use gtk::prelude::*;
 use gtk4 as gtk;
 
 use super::journal::{dropdown, field, label, page_with_actions, scrolled, set_options};
-use super::{heading, parent_window};
+use super::{NextActionsPanel, PanelContext, compact, heading, parent_window};
 use crate::components::{MasterList, MasterListConfig, RowContent, first_available, status_page};
 use crate::context::UiContext;
 use crate::decisions::{self, Filter, LinkNames};
@@ -75,6 +76,7 @@ struct Reader {
     related: gtk::Box,
     related_list: gtk::Label,
     nothing_written: gtk::Label,
+    actions: NextActionsPanel,
 }
 
 struct EditorSection {
@@ -201,6 +203,8 @@ impl Reader {
         root.append(&meta);
         root.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
         root.append(&scrolled(&content));
+        let actions = NextActionsPanel::new(ctx);
+        root.append(&compact(&actions));
         Self {
             root,
             title,
@@ -209,6 +213,7 @@ impl Reader {
             related,
             related_list,
             nothing_written,
+            actions,
         }
     }
 }
@@ -826,6 +831,15 @@ impl Inner {
             .collect();
         self.reader.related.set_visible(!titles.is_empty());
         self.reader.related_list.set_text(&titles.join("\n"));
+        self.reader.actions.show(PanelContext {
+            scope: ActionScope::Decision(decision.id),
+            links: NextActionInput {
+                project: Some(decision.project),
+                repository: decision.repository,
+                decision: Some(decision.id),
+                ..NextActionInput::default()
+            },
+        });
         self.pages.set_visible_child_name("view");
     }
 

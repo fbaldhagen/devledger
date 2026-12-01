@@ -1,0 +1,397 @@
+//! A checklist of next actions, shared by the project, journal and decision
+//! views. Each view tells the panel which actions to show and which links a
+//! new action starts with; everything else lives here.
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+use devledger_application::ports::ActionScope;
+use devledger_domain::next_actions::{ActionStatus, NextAction, NextActionId, NextActionInput};
+use gtk4 as gtk;
+use gtk4::prelude::*;
+use gtk4::{gio, glib};
+
+use super::{clear_list, heading, parent_window};
+use crate::actions;
+use crate::components::{FieldSpec, FormSpec, present_form};
+use crate::context::UiContext;
+use crate::errors::user_message;
+use crate::format;
+
+/// What the panel is showing actions for.
+#[derive(Debug, Clone)]
+pub struct PanelContext {
+    pub scope: ActionScope,
+    /// The links a new action starts with (title and description are blank).
+    pub links: NextActionInput,
+}
+
+pub struct NextActionsPanel {
+    root: gtk::Box,
+    inner: Rc<Inner>,
+}
+
+struct Inner {
+    ctx: UiContext,
+    root: gtk::Box,
+    summary: gtk::Label,
+    toggle: gtk::CheckButton,
+    new_button: gtk::Button,
+    list: gtk::ListBox,
+    frame: gtk::Frame,
+    empty: gtk::Label,
+    context: RefCell<Option<PanelContext>>,
+    loaded: RefCell<Vec<NextAction>>,
+    generation: Cell<u64>,
+}
+
+impl NextActionsPanel {
+    pub fn new(ctx: &UiContext) -> Self {
+        let summary = gtk::Label::builder()
+            .xalign(0.0)
+            .css_classes(["dim-label", "caption"])
+            .build();
+        let toggle = gtk::CheckButton::builder()
+            .label("Show completed")
+            .valign(gtk::Align::Center)
+            .build();
+        let new_button = gtk::Button::with_label("New Next Action…");
+        let header = gtk::Box::builder().spacing(8).build();
+        header.append(&heading("Next actions"));
+        header.append(&summary);
+        header.append(&toggle);
+        header.append(&new_button);
+
+        let list = gtk::ListBox::builder()
+            .selection_mode(gtk::SelectionMode::None)
+            .build();
+        let frame = gtk::Frame::builder().child(&list).visible(false).build();
+        let empty = gtk::Label::builder()
+            .xalign(0.0)
+            .css_classes(["dim-label"])
+            .build();
+
+        let root = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(6)
+            .build();
+        root.append(&header);
+        root.append(&empty);
+        root.append(&frame);
+
+        let inner = Rc::new(Inner {
+            ctx: ctx.clone(),
+            root: root.clone(),
+            summary,
+            toggle,
+            new_button,
+            list,
+            frame,
+            empty,
+            context: RefCell::new(None),
+            loaded: RefCell::new(Vec::new()),
+            generation: Cell::new(0),
+        });
+        Inner::wire(&inner);
+        Self { root, inner }
+    }
+
+    pub fn widget(&self) -> &gtk::Box {
+        &self.root
+    }
+
+    /// Shows the actions in `context` and loads them.
+    pub fn show(&self, context: PanelContext) {
+        *self.inner.context.borrow_mut() = Some(context);
+        self.inner.reload();
+    }
+}
+
+impl Inner {
+    fn wire(this: &Rc<Self>) {
+        this.toggle.connect_toggled({
+            let this = Rc::clone(this);
+            move |_| this.render()
+        });
+        this.new_button.connect_clicked({
+            let this = Rc::clone(this);
+            move |_| this.new_action()
+        });
+    }
+
+    fn reload(self: &Rc<Self>) {
+        let Some(scope) = self.context.borrow().as_ref().map(|c| c.scope) else {
+            return;
+        };
+        let generation = self.generation.get() + 1;
+        self.generation.set(generation);
+        let this = Rc::clone(self);
+        self.ctx.call(
+            move |services| services.next_actions.list(scope),
+            move |result| {
+                if this.generation.get() != generation {
+                    return; // a newer load superseded this one
+                }
+                match result {
+                    Ok(list) => {
+                        *this.loaded.borrow_mut() = list;
+                        this.render();
+                    }
+                    Err(error) => this.ctx.banner().show_error(&user_message(&error)),
+                }
+            },
+        );
+    }
+
+    fn render(self: &Rc<Self>) {
+        let loaded = self.loaded.borrow();
+        let show_completed = self.toggle.is_active();
+        let shown = actions::visible(&loaded, show_completed);
+        let hidden = loaded.len() - shown.len();
+
+        self.summary.set_text(&actions::summary(&loaded));
+        self.toggle.set_visible(hidden > 0 || show_completed);
+        self.toggle
+            .set_tooltip_text(Some(&actions::completed_label(&loaded)));
+
+        clear_list(&self.list);
+        for action in &shown {
+            self.list.append(&self.action_row(action));
+        }
+        self.frame.set_visible(!shown.is_empty());
+        self.empty.set_visible(shown.is_empty());
+        self.empty.set_text(actions::empty_text(hidden > 0));
+    }
+
+    fn action_row(self: &Rc<Self>, action: &NextAction) -> gtk::Box {
+        let row = actions::row(action, &format::timestamp);
+        let id = action.id;
+
+        let check = gtk::CheckButton::builder()
+            .active(row.done)
+            .valign(gtk::Align::Center)
+            .tooltip_text(if row.done {
+                "Mark as not done"
+            } else {
+                "Mark as done"
+            })
+            .build();
+        check.update_property(&[gtk::accessible::Property::Label(&row.title)]);
+        check.connect_toggled({
+            let this = Rc::clone(self);
+            move |button| {
+                let status = if button.is_active() {
+                    ActionStatus::Done
+                } else {
+                    ActionStatus::Open
+                };
+                this.set_status(id, status);
+            }
+        });
+
+        let title = gtk::Label::builder()
+            .xalign(0.0)
+            .wrap(true)
+            .hexpand(true)
+            .build();
+        let escaped = glib::markup_escape_text(&row.title);
+        if row.done {
+            title.set_markup(&format!("<s>{escaped}</s>"));
+            title.add_css_class("dim-label");
+        } else {
+            title.set_text(&row.title);
+        }
+        let detail = gtk::Label::builder()
+            .label(&row.detail)
+            .xalign(0.0)
+            .wrap(true)
+            .css_classes(["dim-label", "caption"])
+            .build();
+        let text = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .hexpand(true)
+            .build();
+        text.append(&title);
+        text.append(&detail);
+
+        let edit = icon_button("document-edit-symbolic", "Edit", &row.title);
+        edit.connect_clicked({
+            let this = Rc::clone(self);
+            move |_| this.edit_action(id)
+        });
+        let delete = icon_button("user-trash-symbolic", "Delete", &row.title);
+        delete.connect_clicked({
+            let this = Rc::clone(self);
+            move |_| this.confirm_delete(id)
+        });
+
+        let line = gtk::Box::builder()
+            .spacing(8)
+            .margin_top(6)
+            .margin_bottom(6)
+            .margin_start(8)
+            .margin_end(8)
+            .build();
+        line.append(&check);
+        line.append(&text);
+        line.append(&edit);
+        line.append(&delete);
+        line
+    }
+
+    fn find(&self, id: NextActionId) -> Option<NextAction> {
+        self.loaded.borrow().iter().find(|a| a.id == id).cloned()
+    }
+
+    fn set_status(self: &Rc<Self>, id: NextActionId, status: ActionStatus) {
+        let this = Rc::clone(self);
+        self.ctx.call(
+            move |services| services.next_actions.set_status(id, status),
+            move |result| {
+                if let Err(error) = result {
+                    this.ctx.banner().show_error(&user_message(&error));
+                }
+                // Reload either way: on failure this puts the box back.
+                this.reload();
+            },
+        );
+    }
+
+    fn new_action(self: &Rc<Self>) {
+        let Some(links) = self.context.borrow().as_ref().map(|c| c.links.clone()) else {
+            return;
+        };
+        let spec = FormSpec {
+            title: "New Next Action",
+            submit_label: "Add",
+            fields: vec![
+                FieldSpec::single_line("What needs doing?", ""),
+                FieldSpec::multi_line("Details (optional)", ""),
+            ],
+        };
+        let this = Rc::clone(self);
+        present_form(
+            parent_window(&self.root).as_ref(),
+            &spec,
+            move |values, completion| {
+                let mut input = links.clone();
+                input.title.clone_from(&values[0]);
+                input.description.clone_from(&values[1]);
+                input.status = ActionStatus::Open;
+                let this = Rc::clone(&this);
+                this.ctx.clone().call(
+                    move |services| services.next_actions.create(&input),
+                    move |result| match result {
+                        Ok(_) => {
+                            completion.success();
+                            this.reload();
+                        }
+                        Err(error) => completion.failure(&user_message(&error)),
+                    },
+                );
+            },
+        );
+    }
+
+    fn edit_action(self: &Rc<Self>, id: NextActionId) {
+        let Some(action) = self.find(id) else {
+            return;
+        };
+        let original = action.to_input();
+        let spec = FormSpec {
+            title: "Edit Next Action",
+            submit_label: "Save",
+            fields: vec![
+                FieldSpec::single_line("What needs doing?", original.title.clone()),
+                FieldSpec::multi_line("Details (optional)", original.description.clone()),
+            ],
+        };
+        let this = Rc::clone(self);
+        present_form(
+            parent_window(&self.root).as_ref(),
+            &spec,
+            move |values, completion| {
+                let mut input = original.clone();
+                input.title.clone_from(&values[0]);
+                input.description.clone_from(&values[1]);
+                let this = Rc::clone(&this);
+                this.ctx.clone().call(
+                    move |services| services.next_actions.update(id, &input),
+                    move |result| match result {
+                        Ok(_) => {
+                            completion.success();
+                            this.reload();
+                        }
+                        Err(error) => completion.failure(&user_message(&error)),
+                    },
+                );
+            },
+        );
+    }
+
+    fn confirm_delete(self: &Rc<Self>, id: NextActionId) {
+        let Some(action) = self.find(id) else {
+            return;
+        };
+        let dialog = gtk::AlertDialog::builder()
+            .message("Delete this next action?")
+            .detail(format!(
+                "“{}” will be deleted. This cannot be undone.",
+                action.title
+            ))
+            .buttons(["Cancel", "Delete"])
+            .cancel_button(0)
+            .default_button(0)
+            .modal(true)
+            .build();
+        let this = Rc::clone(self);
+        dialog.choose(
+            parent_window(&self.root).as_ref(),
+            gio::Cancellable::NONE,
+            move |answer| {
+                if answer.is_ok_and(|button| button == 1) {
+                    this.delete(id);
+                }
+            },
+        );
+    }
+
+    fn delete(self: &Rc<Self>, id: NextActionId) {
+        let this = Rc::clone(self);
+        self.ctx.call(
+            move |services| services.next_actions.delete(id),
+            move |result| {
+                match result {
+                    Ok(()) => this.ctx.banner().show_info("Next action deleted."),
+                    Err(error) => this.ctx.banner().show_error(&user_message(&error)),
+                }
+                this.reload();
+            },
+        );
+    }
+}
+
+fn icon_button(icon: &str, tooltip: &str, subject: &str) -> gtk::Button {
+    let button = gtk::Button::builder()
+        .icon_name(icon)
+        .tooltip_text(tooltip)
+        .valign(gtk::Align::Center)
+        .css_classes(["flat"])
+        .build();
+    button.update_property(&[gtk::accessible::Property::Label(&format!(
+        "{tooltip} “{subject}”"
+    ))]);
+    button
+}
+
+/// The panel in a scroller that never grows past a modest height, for
+/// readers whose main content (a note, a decision) needs the room.
+pub(super) fn compact(panel: &NextActionsPanel) -> gtk::ScrolledWindow {
+    gtk::ScrolledWindow::builder()
+        .child(panel.widget())
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .propagate_natural_height(true)
+        .max_content_height(220)
+        .margin_top(6)
+        .build()
+}

@@ -8,8 +8,32 @@ use devledger_domain::common::NameError;
 use devledger_domain::common::PathError;
 use devledger_domain::decisions::DecisionError;
 use devledger_domain::journal::JournalError;
+use devledger_domain::next_actions::NextActionError;
 
 use crate::text::sentence;
+
+/// What to tell the person when a next action cannot be saved.
+fn next_action_message(error: &NextActionError) -> String {
+    match error {
+        NextActionError::EmptyTitle => "Give the next action a title.".to_owned(),
+        NextActionError::TitleTooLong { max } => {
+            format!("The title is too long. Use at most {max} characters.")
+        }
+        NextActionError::TitleControlCharacters => {
+            "The title must be a single line without control characters.".to_owned()
+        }
+        NextActionError::DescriptionTooLarge { max } => format!(
+            "The description is too large. The limit is {} KiB.",
+            max / 1024
+        ),
+        NextActionError::DescriptionNul => {
+            "The description contains a NUL character, which cannot be stored.".to_owned()
+        }
+        NextActionError::DecisionInOtherProject => {
+            "That decision belongs to a different project.".to_owned()
+        }
+    }
+}
 
 /// What to tell the person when a decision cannot be saved.
 fn decision_message(error: &DecisionError) -> String {
@@ -96,6 +120,7 @@ pub fn user_message(error: &ApplicationError) -> String {
         }
         ApplicationError::Journal(error) => journal_message(error),
         ApplicationError::Decision(error) => decision_message(error),
+        ApplicationError::NextAction(error) => next_action_message(error),
         ApplicationError::Git(error) => sentence(&error.to_string()),
         ApplicationError::GitHub(error) => github_message(error),
         ApplicationError::Credentials(CredentialError::Unavailable) => {
@@ -192,6 +217,28 @@ mod tests {
             "each problem reads differently"
         );
         assert!(messages[3].contains("1024 KiB"), "{}", messages[3]);
+    }
+
+    #[test]
+    fn every_next_action_problem_gets_a_specific_sentence() {
+        let problems = [
+            NextActionError::EmptyTitle,
+            NextActionError::TitleTooLong { max: 200 },
+            NextActionError::TitleControlCharacters,
+            NextActionError::DescriptionTooLarge { max: 16_384 },
+            NextActionError::DescriptionNul,
+            NextActionError::DecisionInOtherProject,
+        ];
+        let messages: Vec<String> = problems
+            .into_iter()
+            .map(|p| user_message(&ApplicationError::NextAction(p)))
+            .collect();
+        for message in &messages {
+            assert!(message.ends_with('.') && message.len() > 10, "{message}");
+        }
+        let distinct: std::collections::HashSet<_> = messages.iter().collect();
+        assert_eq!(distinct.len(), messages.len());
+        assert!(messages[3].contains("16 KiB"), "{}", messages[3]);
     }
 
     #[test]

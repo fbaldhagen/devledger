@@ -5,15 +5,16 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use devledger_application::ApplicationResult;
-use devledger_application::ports::{ArchiveFilter, TagCount};
+use devledger_application::ports::{ActionScope, ArchiveFilter, TagCount};
 use devledger_domain::journal::{EntryInput, FollowUp, JournalEntry, JournalEntryId};
+use devledger_domain::next_actions::NextActionInput;
 use devledger_domain::projects::ProjectId;
 use devledger_domain::repositories::RepositoryId;
 use gtk::gio;
 use gtk::prelude::*;
 use gtk4 as gtk;
 
-use super::parent_window;
+use super::{NextActionsPanel, PanelContext, compact, parent_window};
 use crate::components::{MasterList, MasterListConfig, RowContent, first_available, status_page};
 use crate::context::UiContext;
 use crate::errors::user_message;
@@ -64,6 +65,7 @@ struct Reader {
     meta: gtk::Label,
     tags: gtk::Label,
     body: MarkdownView,
+    actions: NextActionsPanel,
 }
 
 struct Editor {
@@ -180,12 +182,15 @@ impl Reader {
         root.append(&tags);
         root.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
         root.append(&scrolled(body.widget()));
+        let actions = NextActionsPanel::new(ctx);
+        root.append(&compact(&actions));
         Self {
             root,
             title,
             meta,
             tags,
             body,
+            actions,
         }
     }
 }
@@ -740,6 +745,15 @@ impl Inner {
         self.reader.tags.set_text(&tags.join("  "));
         self.reader.tags.set_visible(!tags.is_empty());
         self.reader.body.set_markdown(&entry.body);
+        self.reader.actions.show(PanelContext {
+            scope: ActionScope::JournalEntry(entry.id),
+            links: NextActionInput {
+                project: entry.project,
+                repository: entry.repository,
+                journal_entry: Some(entry.id),
+                ..NextActionInput::default()
+            },
+        });
         self.pages.set_visible_child_name("view");
     }
 
