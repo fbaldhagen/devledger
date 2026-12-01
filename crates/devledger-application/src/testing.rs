@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use devledger_domain::common::Timestamp;
+use devledger_domain::decisions::{Decision, DecisionId, DecisionNumber};
 use devledger_domain::discovery::{DiscoveryExclusion, DiscoveryRoot};
 use devledger_domain::git::{
     BranchComparison, CommitDetails, CommitId, CommitSummary, DiffSource, FileChange, FileDiff,
@@ -21,12 +22,12 @@ use devledger_domain::repositories::{
 use crate::cancel::CancelToken;
 use crate::ports::{
     ArchiveFilter, BoxFuture, CheckoutState, CheckoutStore, Clock, CredentialError,
-    CredentialResult, CredentialStore, DeviceCode, DevicePoll, DiscoverySettingsStore, GitClient,
-    GitError, GitFetch, GitHistory, GitHubAccountInfo, GitHubApi, GitHubAuthApi, GitHubError,
-    GitHubResult, GitResult, JournalStore, ListingPage, ListingUpdate, LogRequest, ParentChoice,
-    PreferencesStore, ProjectLinkStore, ProjectStore, RemoteInventoryStore, RemoteSyncState,
-    RepositoryListing, RepositoryScanner, RepositoryStore, ScanReport, ScanRequest, SecretToken,
-    StorageKind, StoreError, StoreResult, TagCount,
+    CredentialResult, CredentialStore, DecisionStore, DeviceCode, DevicePoll,
+    DiscoverySettingsStore, GitClient, GitError, GitFetch, GitHistory, GitHubAccountInfo,
+    GitHubApi, GitHubAuthApi, GitHubError, GitHubResult, GitResult, JournalStore, ListingPage,
+    ListingUpdate, LogRequest, ParentChoice, PreferencesStore, ProjectLinkStore, ProjectStore,
+    RemoteInventoryStore, RemoteSyncState, RepositoryListing, RepositoryScanner, RepositoryStore,
+    ScanReport, ScanRequest, SecretToken, StorageKind, StoreError, StoreResult, TagCount,
 };
 
 /// A clock that advances by one millisecond on every read.
@@ -52,6 +53,9 @@ struct State {
     sync: Option<RemoteSyncState>,
     pages: Vec<ListingPage>,
     journal: HashMap<JournalEntryId, JournalEntry>,
+    decisions: HashMap<DecisionId, Decision>,
+    /// The highest number each project has ever used.
+    decision_counters: HashMap<ProjectId, u32>,
 }
 
 /// Implements every store port; mirrors the contract documented on the traits.
@@ -167,6 +171,11 @@ impl RepositoryStore for InMemoryStore {
             });
         }
         state.links.retain(|l| l.repository_id != id);
+        for decision in state.decisions.values_mut() {
+            if decision.repository == Some(id) {
+                decision.repository = None;
+            }
+        }
         for project in state.projects.values_mut() {
             if project.primary_repository == Some(id) {
                 project.primary_repository = None;
@@ -980,13 +989,14 @@ impl JournalStore for InMemoryStore {
     }
 
     fn delete_entry(&self, id: JournalEntryId) -> StoreResult<()> {
-        self.state()
-            .journal
-            .remove(&id)
-            .map(|_| ())
-            .ok_or(StoreError::NotFound {
-                entity: "journal entry",
-            })
+        let mut state = self.state();
+        state.journal.remove(&id).ok_or(StoreError::NotFound {
+            entity: "journal entry",
+        })?;
+        for decision in state.decisions.values_mut() {
+            decision.related_entries.retain(|e| *e != id);
+        }
+        Ok(())
     }
 
     fn get_entry(&self, id: JournalEntryId) -> StoreResult<Option<JournalEntry>> {
@@ -1018,5 +1028,108 @@ impl JournalStore for InMemoryStore {
                 .then_with(|| a.tag.as_str().cmp(b.tag.as_str()))
         });
         Ok(counted)
+    }
+}
+
+impl InMemoryStore {
+    /// Whether everything the decision refers to exists (the database would
+    /// refuse it otherwise).
+    fn decision_links_exist(state: &State, decision: &Decision) -> bool {
+        state.projects.contains_key(&decision.project)
+            && decision
+                .repository
+                .is_none_or(|id| state.repositories.contains_key(&id))
+            && decision
+                .superseded_by
+                .is_none_or(|id| state.decisions.contains_key(&id))
+            && decision
+                .related_entries
+                .iter()
+                .all(|id| state.journal.contains_key(id))
+    }
+}
+
+impl DecisionStore for InMemoryStore {
+    fn next_decision_number(&self, project: ProjectId) -> StoreResult<DecisionNumber> {
+        let used = self
+            .state()
+            .decision_counters
+            .get(&project)
+            .copied()
+            .unwrap_or(0);
+        DecisionNumber::new(used + 1).ok_or(StoreError::Conflict {
+            reason: "the project has no decision numbers left",
+        })
+    }
+
+    fn insert_decision(&self, decision: &Decision) -> StoreResult<()> {
+        let mut state = self.state();
+        let used = state
+            .decision_counters
+            .get(&decision.project)
+            .copied()
+            .unwrap_or(0);
+        if decision.number.get() != used + 1 {
+            return Err(StoreError::Conflict {
+                reason: "the decision number is no longer the next one",
+            });
+        }
+        if !Self::decision_links_exist(&state, decision) {
+            return Err(StoreError::Conflict {
+                reason: "something the decision refers to does not exist",
+            });
+        }
+        state
+            .decision_counters
+            .insert(decision.project, decision.number.get());
+        state.decisions.insert(decision.id, decision.clone());
+        Ok(())
+    }
+
+    fn update_decision(&self, decision: &Decision) -> StoreResult<()> {
+        let mut state = self.state();
+        let Some(stored) = state.decisions.get(&decision.id) else {
+            return Err(StoreError::NotFound { entity: "decision" });
+        };
+        // Number and project are never written.
+        let (number, project) = (stored.number, stored.project);
+        if !Self::decision_links_exist(&state, decision) {
+            return Err(StoreError::Conflict {
+                reason: "something the decision refers to does not exist",
+            });
+        }
+        let mut written = decision.clone();
+        written.number = number;
+        written.project = project;
+        state.decisions.insert(decision.id, written);
+        Ok(())
+    }
+
+    fn delete_decision(&self, id: DecisionId) -> StoreResult<()> {
+        let mut state = self.state();
+        state
+            .decisions
+            .remove(&id)
+            .ok_or(StoreError::NotFound { entity: "decision" })?;
+        for decision in state.decisions.values_mut() {
+            if decision.superseded_by == Some(id) {
+                decision.superseded_by = None;
+            }
+        }
+        Ok(())
+    }
+
+    fn get_decision(&self, id: DecisionId) -> StoreResult<Option<Decision>> {
+        Ok(self.state().decisions.get(&id).cloned())
+    }
+
+    fn list_decisions(&self) -> StoreResult<Vec<Decision>> {
+        let mut decisions: Vec<Decision> = self.state().decisions.values().cloned().collect();
+        decisions.sort_by(|a, b| {
+            b.updated_at
+                .cmp(&a.updated_at)
+                .then_with(|| b.id.to_string().cmp(&a.id.to_string()))
+        });
+        Ok(decisions)
     }
 }

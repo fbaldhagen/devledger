@@ -11,6 +11,7 @@
 
 mod blocking;
 pub mod cancel;
+pub mod decisions;
 pub mod discovery;
 pub mod error;
 pub mod fetch;

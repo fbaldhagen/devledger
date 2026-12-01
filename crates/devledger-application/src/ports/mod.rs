@@ -2,6 +2,7 @@
 
 mod clock;
 mod credentials;
+mod decision_store;
 mod git;
 mod github_api;
 mod github_auth;
@@ -15,6 +16,7 @@ pub use clock::Clock;
 pub use credentials::{
     CredentialError, CredentialResult, CredentialStore, EmptyToken, SecretToken, StorageKind,
 };
+pub use decision_store::DecisionStore;
 pub use git::{BoxFuture, GitClient, GitError, GitFetch, GitResult};
 pub use github_api::{
     GitHubApi, ListingPage, ListingStatus, RateLimit, RemoteRepositoryInfo, RepositoryListing,

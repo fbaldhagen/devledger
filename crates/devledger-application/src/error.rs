@@ -25,6 +25,10 @@ pub enum ApplicationError {
     #[error("invalid journal entry: {0}")]
     Journal(#[from] devledger_domain::journal::JournalError),
 
+    /// A decision record breaks a domain rule.
+    #[error("invalid decision: {0}")]
+    Decision(#[from] devledger_domain::decisions::DecisionError),
+
     /// GitHub could not do what was asked.
     #[error(transparent)]
     GitHub(#[from] GitHubError),
