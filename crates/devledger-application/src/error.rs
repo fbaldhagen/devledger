@@ -29,6 +29,10 @@ pub enum ApplicationError {
     #[error("invalid decision: {0}")]
     Decision(#[from] devledger_domain::decisions::DecisionError),
 
+    /// A next action breaks a domain rule.
+    #[error("invalid next action: {0}")]
+    NextAction(#[from] devledger_domain::next_actions::NextActionError),
+
     /// GitHub could not do what was asked.
     #[error(transparent)]
     GitHub(#[from] GitHubError),

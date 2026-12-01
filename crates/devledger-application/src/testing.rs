@@ -14,6 +14,7 @@ use devledger_domain::git::{
     GitRef, GitRemote, GitVersion, RepositorySnapshot, WorkingTreeChanges,
 };
 use devledger_domain::journal::{JournalEntry, JournalEntryId, Tag};
+use devledger_domain::next_actions::{NextAction, NextActionId};
 use devledger_domain::projects::{Project, ProjectId, ProjectRepositoryLink};
 use devledger_domain::repositories::{
     LocalCheckout, LocalCheckoutId, Provider, Repository, RepositoryId,
@@ -21,13 +22,14 @@ use devledger_domain::repositories::{
 
 use crate::cancel::CancelToken;
 use crate::ports::{
-    ArchiveFilter, BoxFuture, CheckoutState, CheckoutStore, Clock, CredentialError,
+    ActionScope, ArchiveFilter, BoxFuture, CheckoutState, CheckoutStore, Clock, CredentialError,
     CredentialResult, CredentialStore, DecisionStore, DeviceCode, DevicePoll,
     DiscoverySettingsStore, GitClient, GitError, GitFetch, GitHistory, GitHubAccountInfo,
     GitHubApi, GitHubAuthApi, GitHubError, GitHubResult, GitResult, JournalStore, ListingPage,
-    ListingUpdate, LogRequest, ParentChoice, PreferencesStore, ProjectLinkStore, ProjectStore,
-    RemoteInventoryStore, RemoteSyncState, RepositoryListing, RepositoryScanner, RepositoryStore,
-    ScanReport, ScanRequest, SecretToken, StorageKind, StoreError, StoreResult, TagCount,
+    ListingUpdate, LogRequest, NextActionStore, ParentChoice, PreferencesStore, ProjectLinkStore,
+    ProjectStore, RemoteInventoryStore, RemoteSyncState, RepositoryListing, RepositoryScanner,
+    RepositoryStore, ScanReport, ScanRequest, SecretToken, StorageKind, StoreError, StoreResult,
+    TagCount,
 };
 
 /// A clock that advances by one millisecond on every read.
@@ -54,6 +56,7 @@ struct State {
     pages: Vec<ListingPage>,
     journal: HashMap<JournalEntryId, JournalEntry>,
     decisions: HashMap<DecisionId, Decision>,
+    actions: HashMap<NextActionId, NextAction>,
     /// The highest number each project has ever used.
     decision_counters: HashMap<ProjectId, u32>,
 }
@@ -174,6 +177,11 @@ impl RepositoryStore for InMemoryStore {
         for decision in state.decisions.values_mut() {
             if decision.repository == Some(id) {
                 decision.repository = None;
+            }
+        }
+        for action in state.actions.values_mut() {
+            if action.repository == Some(id) {
+                action.repository = None;
             }
         }
         for project in state.projects.values_mut() {
@@ -996,6 +1004,11 @@ impl JournalStore for InMemoryStore {
         for decision in state.decisions.values_mut() {
             decision.related_entries.retain(|e| *e != id);
         }
+        for action in state.actions.values_mut() {
+            if action.journal_entry == Some(id) {
+                action.journal_entry = None;
+            }
+        }
         Ok(())
     }
 
@@ -1116,6 +1129,11 @@ impl DecisionStore for InMemoryStore {
                 decision.superseded_by = None;
             }
         }
+        for action in state.actions.values_mut() {
+            if action.decision == Some(id) {
+                action.decision = None;
+            }
+        }
         Ok(())
     }
 
@@ -1131,5 +1149,99 @@ impl DecisionStore for InMemoryStore {
                 .then_with(|| b.id.to_string().cmp(&a.id.to_string()))
         });
         Ok(decisions)
+    }
+}
+
+impl InMemoryStore {
+    /// Whether everything the action refers to exists (the database would
+    /// refuse it otherwise).
+    fn action_links_exist(state: &State, action: &NextAction) -> bool {
+        action
+            .project
+            .is_none_or(|id| state.projects.contains_key(&id))
+            && action
+                .repository
+                .is_none_or(|id| state.repositories.contains_key(&id))
+            && action
+                .journal_entry
+                .is_none_or(|id| state.journal.contains_key(&id))
+            && action
+                .decision
+                .is_none_or(|id| state.decisions.contains_key(&id))
+    }
+}
+
+impl NextActionStore for InMemoryStore {
+    fn insert_action(&self, action: &NextAction) -> StoreResult<()> {
+        let mut state = self.state();
+        if !Self::action_links_exist(&state, action) {
+            return Err(StoreError::Conflict {
+                reason: "something the next action refers to does not exist",
+            });
+        }
+        state.actions.insert(action.id, action.clone());
+        Ok(())
+    }
+
+    fn update_action(&self, action: &NextAction) -> StoreResult<()> {
+        let mut state = self.state();
+        if !state.actions.contains_key(&action.id) {
+            return Err(StoreError::NotFound {
+                entity: "next action",
+            });
+        }
+        if !Self::action_links_exist(&state, action) {
+            return Err(StoreError::Conflict {
+                reason: "something the next action refers to does not exist",
+            });
+        }
+        state.actions.insert(action.id, action.clone());
+        Ok(())
+    }
+
+    fn delete_action(&self, id: NextActionId) -> StoreResult<()> {
+        self.state()
+            .actions
+            .remove(&id)
+            .map(|_| ())
+            .ok_or(StoreError::NotFound {
+                entity: "next action",
+            })
+    }
+
+    fn get_action(&self, id: NextActionId) -> StoreResult<Option<NextAction>> {
+        Ok(self.state().actions.get(&id).cloned())
+    }
+
+    fn list_actions(&self, scope: ActionScope) -> StoreResult<Vec<NextAction>> {
+        let mut actions: Vec<NextAction> = self
+            .state()
+            .actions
+            .values()
+            .filter(|a| match scope {
+                ActionScope::All => true,
+                ActionScope::Project(id) => a.project == Some(id),
+                ActionScope::Repository(id) => a.repository == Some(id),
+                ActionScope::JournalEntry(id) => a.journal_entry == Some(id),
+                ActionScope::Decision(id) => a.decision == Some(id),
+            })
+            .cloned()
+            .collect();
+        actions.sort_by(|a, b| {
+            // Open first (oldest first); then done, newest completion first.
+            a.completed_at
+                .is_some()
+                .cmp(&b.completed_at.is_some())
+                .then_with(|| match (a.completed_at, b.completed_at) {
+                    (Some(x), Some(y)) => y.cmp(&x),
+                    _ => a.created_at.cmp(&b.created_at),
+                })
+                .then_with(|| a.id.to_string().cmp(&b.id.to_string()))
+        });
+        Ok(actions)
+    }
+
+    fn decision_project(&self, decision: DecisionId) -> StoreResult<Option<ProjectId>> {
+        Ok(self.state().decisions.get(&decision).map(|d| d.project))
     }
 }

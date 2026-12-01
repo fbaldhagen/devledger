@@ -8,5 +8,6 @@ pub mod decisions;
 pub mod discovery;
 pub mod git;
 pub mod journal;
+pub mod next_actions;
 pub mod projects;
 pub mod repositories;

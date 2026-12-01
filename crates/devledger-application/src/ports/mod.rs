@@ -8,6 +8,7 @@ mod github_api;
 mod github_auth;
 mod history;
 mod journal_store;
+mod next_action_store;
 mod remote_store;
 mod scanner;
 mod store;
@@ -26,6 +27,7 @@ pub use github_auth::{
 };
 pub use history::{GitHistory, HistorySelection, LogRequest, MAX_LOG_REQUEST, ParentChoice};
 pub use journal_store::{JournalStore, TagCount};
+pub use next_action_store::{ActionScope, NextActionStore};
 pub use remote_store::{
     ListingUpdate, RemoteInventoryStore, RemoteSyncState, SyncFailure, SyncOutcome,
 };

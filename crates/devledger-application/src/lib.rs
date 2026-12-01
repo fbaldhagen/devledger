@@ -18,6 +18,7 @@ pub mod fetch;
 pub mod github;
 pub mod history;
 pub mod journal;
+pub mod next_actions;
 pub mod ports;
 pub mod preferences;
 pub mod projects;
