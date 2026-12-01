@@ -78,6 +78,15 @@ validated fields are domain types; `JournalService` (synchronous, over SQLite)
 creates, revises, deletes and lists them; `ui/src/markdown.rs` turns Markdown
 into a safe, GTK-free document that `markdown_view.rs` draws.
 
+## Decisions
+
+See [ADR 0014](../decisions/0014-architectural-decision-records.md). `Decision`
+(domain) has a required, fixed project and a per-project number that is never
+reused. `DecisionService` (synchronous, over SQLite) additionally checks that a
+named replacement exists, shares the project and does not form a circle.
+Deleting a journal entry or a repository never deletes a decision; only the
+link goes away.
+
 ## GitHub
 
 See [ADR 0010](../decisions/0010-credentials-and-github-sign-in.md) (sign-in and
