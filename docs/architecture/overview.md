@@ -87,6 +87,15 @@ named replacement exists, shares the project and does not form a circle.
 Deleting a journal entry or a repository never deletes a decision; only the
 link goes away.
 
+## Next actions
+
+See [ADR 0015](../decisions/0015-next-actions.md). `NextAction` (domain) is a
+short title, a plain-text description and optional project, repository,
+journal-entry and decision links; "done" is derived from `completed_at`.
+`NextActionService` (synchronous, over SQLite) keeps an action and its decision
+in one project. The UI shows one shared checklist panel
+(`ui/src/views/next_actions.rs`) on the project, journal and decision readers.
+
 ## GitHub
 
 See [ADR 0010](../decisions/0010-credentials-and-github-sign-in.md) (sign-in and
