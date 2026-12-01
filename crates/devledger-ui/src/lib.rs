@@ -17,6 +17,7 @@ mod app;
 pub mod bridge;
 mod components;
 mod context;
+mod decisions;
 mod errors;
 mod explorer;
 mod format;

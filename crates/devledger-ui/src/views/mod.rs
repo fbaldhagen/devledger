@@ -1,5 +1,6 @@
 //! The content views behind each navigation section.
 
+mod decisions;
 mod github_section;
 mod journal;
 mod placeholder;
@@ -7,6 +8,7 @@ mod projects;
 mod repositories;
 mod settings;
 
+pub use decisions::DecisionsView;
 pub use journal::JournalView;
 pub use placeholder::placeholder;
 pub use projects::ProjectsView;

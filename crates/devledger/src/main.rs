@@ -4,6 +4,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use devledger_application::AppServices;
+use devledger_application::decisions::DecisionService;
 use devledger_application::discovery::{DiscoveryConfig, DiscoveryService};
 use devledger_application::fetch::FetchService;
 use devledger_application::github::GitHubAccountService;
@@ -165,6 +166,7 @@ fn main() -> ExitCode {
         status: StatusService::new(git.clone(), scanner, clock.clone(), STATUS_CONCURRENCY),
         fetch: FetchService::new(git.clone(), git.clone(), github.clone(), clock.clone()),
         journal: JournalService::new(store.clone(), clock.clone()),
+        decisions: DecisionService::new(store.clone(), clock.clone()),
         history: HistoryService::new(git),
         preferences: PreferencesService::new(store.clone()),
         remote: RemoteInventoryService::new(

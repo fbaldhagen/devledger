@@ -6,9 +6,41 @@ use devledger_application::ApplicationError;
 use devledger_application::ports::{CredentialError, GitHubError};
 use devledger_domain::common::NameError;
 use devledger_domain::common::PathError;
+use devledger_domain::decisions::DecisionError;
 use devledger_domain::journal::JournalError;
 
 use crate::text::sentence;
+
+/// What to tell the person when a decision cannot be saved.
+fn decision_message(error: &DecisionError) -> String {
+    match error {
+        DecisionError::EmptyTitle => "Give the decision a title.".to_owned(),
+        DecisionError::TitleTooLong { max } => {
+            format!("The title is too long. Use at most {max} characters.")
+        }
+        DecisionError::TitleControlCharacters => {
+            "The title must be a single line without control characters.".to_owned()
+        }
+        DecisionError::TextTooLarge { field, max } => format!(
+            "The {field} text is too large. The limit is {} KiB.",
+            max / 1024
+        ),
+        DecisionError::TextNul { field } => {
+            format!("The {field} text contains a NUL character, which cannot be stored.")
+        }
+        DecisionError::MissingProject => "Choose the project this decision belongs to.".to_owned(),
+        DecisionError::ProjectCannotChange => {
+            "A decision stays in the project it was created in.".to_owned()
+        }
+        DecisionError::ReplacementNeedsSupersededStatus => {
+            "Only a superseded decision can name the decision that replaced it.".to_owned()
+        }
+        DecisionError::ReplacesItself => "A decision cannot replace itself.".to_owned(),
+        DecisionError::TooManyRelatedEntries { max } => {
+            format!("Link at most {max} journal entries to one decision.")
+        }
+    }
+}
 
 /// What to tell the person when a journal entry cannot be saved.
 fn journal_message(error: &JournalError) -> String {
@@ -63,6 +95,7 @@ pub fn user_message(error: &ApplicationError) -> String {
             "The folder path must not contain “..”.".to_owned()
         }
         ApplicationError::Journal(error) => journal_message(error),
+        ApplicationError::Decision(error) => decision_message(error),
         ApplicationError::Git(error) => sentence(&error.to_string()),
         ApplicationError::GitHub(error) => github_message(error),
         ApplicationError::Credentials(CredentialError::Unavailable) => {
@@ -159,6 +192,43 @@ mod tests {
             "each problem reads differently"
         );
         assert!(messages[3].contains("1024 KiB"), "{}", messages[3]);
+    }
+
+    #[test]
+    fn every_decision_problem_gets_a_specific_sentence() {
+        use devledger_domain::decisions::TextField;
+        let problems = [
+            DecisionError::EmptyTitle,
+            DecisionError::TitleTooLong { max: 200 },
+            DecisionError::TitleControlCharacters,
+            DecisionError::TextTooLarge {
+                field: TextField::Rationale,
+                max: 262_144,
+            },
+            DecisionError::TextNul {
+                field: TextField::Context,
+            },
+            DecisionError::MissingProject,
+            DecisionError::ProjectCannotChange,
+            DecisionError::ReplacementNeedsSupersededStatus,
+            DecisionError::ReplacesItself,
+            DecisionError::TooManyRelatedEntries { max: 50 },
+        ];
+        let messages: Vec<String> = problems
+            .into_iter()
+            .map(|p| user_message(&ApplicationError::Decision(p)))
+            .collect();
+        for message in &messages {
+            assert!(message.ends_with('.') && message.len() > 10, "{message}");
+        }
+        let distinct: std::collections::HashSet<_> = messages.iter().collect();
+        assert_eq!(
+            distinct.len(),
+            messages.len(),
+            "each problem reads differently"
+        );
+        assert!(messages[3].contains("rationale") && messages[3].contains("256 KiB"));
+        assert!(messages[4].contains("context"));
     }
 
     #[test]

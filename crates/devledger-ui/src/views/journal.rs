@@ -116,7 +116,7 @@ pub struct JournalView {
     inner: Rc<Inner>,
 }
 
-fn label(css: &[&str]) -> gtk::Label {
+pub(super) fn label(css: &[&str]) -> gtk::Label {
     gtk::Label::builder()
         .xalign(0.0)
         .wrap(true)
@@ -127,7 +127,7 @@ fn label(css: &[&str]) -> gtk::Label {
         .build()
 }
 
-fn field(text: &str, widget: &impl IsA<gtk::Widget>) -> gtk::Box {
+pub(super) fn field(text: &str, widget: &impl IsA<gtk::Widget>) -> gtk::Box {
     let row = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .spacing(3)
@@ -143,16 +143,16 @@ fn field(text: &str, widget: &impl IsA<gtk::Widget>) -> gtk::Box {
     row
 }
 
-fn dropdown(options: &[&str]) -> gtk::DropDown {
+pub(super) fn dropdown(options: &[&str]) -> gtk::DropDown {
     gtk::DropDown::from_strings(options)
 }
 
-fn set_options(dropdown: &gtk::DropDown, options: &[String]) {
+pub(super) fn set_options(dropdown: &gtk::DropDown, options: &[String]) {
     let refs: Vec<&str> = options.iter().map(String::as_str).collect();
     dropdown.set_model(Some(&gtk::StringList::new(&refs)));
 }
 
-fn scrolled(child: &impl IsA<gtk::Widget>) -> gtk::ScrolledWindow {
+pub(super) fn scrolled(child: &impl IsA<gtk::Widget>) -> gtk::ScrolledWindow {
     gtk::ScrolledWindow::builder()
         .hscrollbar_policy(gtk::PolicyType::Never)
         .vexpand(true)
@@ -528,7 +528,10 @@ impl JournalView {
     }
 }
 
-fn page_with_actions(content: &impl IsA<gtk::Widget>, actions: &[&gtk::Button]) -> gtk::Box {
+pub(super) fn page_with_actions(
+    content: &impl IsA<gtk::Widget>,
+    actions: &[&gtk::Button],
+) -> gtk::Box {
     let page = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .spacing(8)

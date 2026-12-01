@@ -14,7 +14,9 @@ use crate::explorer::ExplorerView;
 use crate::navigation::Section;
 use crate::remote::RemoteRefreshController;
 use crate::scan::ScanController;
-use crate::views::{JournalView, ProjectsView, RepositoriesView, SettingsView, placeholder};
+use crate::views::{
+    DecisionsView, JournalView, ProjectsView, RepositoriesView, SettingsView, placeholder,
+};
 
 const DEFAULT_WINDOW_SIZE: (i32, i32) = (1400, 820);
 const SIDEBAR_WIDTH: i32 = 210;
@@ -47,6 +49,7 @@ pub fn build(
     let repositories = RepositoriesView::new(&ctx, &scan, &remote_refresh, open_in_explorer);
     let settings = SettingsView::new(&ctx, &scan, &remote_refresh);
     let journal = JournalView::new(&ctx);
+    let decisions = DecisionsView::new(&ctx);
 
     let pages = gtk::Stack::builder().hexpand(true).vexpand(true).build();
     for section in Section::ALL {
@@ -55,8 +58,9 @@ pub fn build(
             Section::Repositories => repositories.widget().clone().upcast(),
             Section::Settings => settings.widget().clone().upcast(),
             Section::Journal => journal.widget().clone().upcast(),
+            Section::Decisions => decisions.widget().clone().upcast(),
             Section::GitExplorer => explorer.widget().clone().upcast(),
-            other => placeholder(other),
+            Section::Overview => placeholder(Section::Overview),
         };
         pages.add_named(&page, Some(section.id()));
     }
@@ -72,10 +76,11 @@ pub fn build(
                 Section::Repositories => repositories.reload(),
                 Section::Settings => settings.reload(),
                 Section::Journal => journal.reload(),
+                Section::Decisions => decisions.reload(),
                 // Re-reading a repository is heavier, so only on request.
                 Section::GitExplorer if force => explorer.refresh(),
                 Section::GitExplorer => explorer.reload(),
-                _ => {}
+                Section::Overview => {}
             }
         }
     });
