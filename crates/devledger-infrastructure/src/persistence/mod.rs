@@ -13,6 +13,7 @@ mod error;
 mod journal;
 mod links;
 mod migrations;
+mod next_actions;
 mod preferences;
 mod projects;
 mod remote;
