@@ -7,6 +7,7 @@
 
 mod checkouts;
 mod codec;
+mod decisions;
 mod discovery;
 mod error;
 mod journal;
