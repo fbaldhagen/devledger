@@ -440,6 +440,12 @@ impl JournalView {
         self.inner.reload();
     }
 
+    /// Selects an entry for a search result. Returns `false`, changing
+    /// nothing, while another entry is being edited.
+    pub fn focus(&self, id: JournalEntryId) -> bool {
+        self.inner.focus_entry(id)
+    }
+
     fn wire(this: &Rc<Inner>) {
         this.list.connect_retry({
             let this = Rc::clone(this);
@@ -561,6 +567,24 @@ pub(super) fn page_with_actions(
 impl Inner {
     fn editing(&self) -> bool {
         self.session.borrow().is_some()
+    }
+
+    /// Selects `id` for a search result: clears every filter and the search
+    /// box so nothing hides it. Refused while an entry is being edited.
+    fn focus_entry(self: &Rc<Self>, id: JournalEntryId) -> bool {
+        if self.editing() {
+            return false;
+        }
+        self.list.clear_search();
+        self.list.reveal_selection_on_next_load();
+        self.updating.set(true);
+        self.tag_filter.set_selected(0);
+        self.follow_filter.set_selected(0);
+        self.updating.set(false);
+        *self.filter.borrow_mut() = Filter::default();
+        self.selected.set(Some(id));
+        self.reload();
+        true
     }
 
     // ---------------------------------------------------------- loading
