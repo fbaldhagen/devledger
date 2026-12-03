@@ -17,6 +17,18 @@ use super::{SqliteStore, require_change};
 const COLUMNS: &str = "id, title, body, project_id, repository_id, commit_id, branch, \
                        follow_up, created_at, updated_at";
 
+/// The tags as one space-separated string, kept in `journal_entries.tags_text`
+/// so the full-text index (migration 0008) can see them. Written together with
+/// the entry, in the same statement, by this store only.
+fn tags_text(entry: &JournalEntry) -> String {
+    entry
+        .tags
+        .iter()
+        .map(Tag::as_str)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// An entry without its tags (they live in another table).
 fn entry_from_row(row: &Row<'_>) -> rusqlite::Result<JournalEntry> {
     let title: String = row.get(1)?;
@@ -80,8 +92,8 @@ impl JournalStore for SqliteStore {
             let tx = conn.transaction()?;
             tx.execute(
                 &format!(
-                    "INSERT INTO journal_entries ({COLUMNS}) \
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)"
+                    "INSERT INTO journal_entries ({COLUMNS}, tags_text) \
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)"
                 ),
                 params![
                     id_text(entry.id),
@@ -94,6 +106,7 @@ impl JournalStore for SqliteStore {
                     entry.follow_up.as_str(),
                     entry.created_at.unix_millis(),
                     entry.updated_at.unix_millis(),
+                    tags_text(entry),
                 ],
             )?;
             write_tags(&tx, entry)?;
@@ -107,7 +120,7 @@ impl JournalStore for SqliteStore {
             let changed = tx.execute(
                 "UPDATE journal_entries SET title = ?2, body = ?3, project_id = ?4, \
                  repository_id = ?5, commit_id = ?6, branch = ?7, follow_up = ?8, \
-                 updated_at = ?9 WHERE id = ?1",
+                 updated_at = ?9, tags_text = ?10 WHERE id = ?1",
                 params![
                     id_text(entry.id),
                     entry.title.as_str(),
@@ -118,6 +131,7 @@ impl JournalStore for SqliteStore {
                     entry.branch.as_ref().map(BranchRef::as_str),
                     entry.follow_up.as_str(),
                     entry.updated_at.unix_millis(),
+                    tags_text(entry),
                 ],
             )?;
             if changed > 0 {

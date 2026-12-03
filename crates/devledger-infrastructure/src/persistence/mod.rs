@@ -18,6 +18,7 @@ mod preferences;
 mod projects;
 mod remote;
 mod repositories;
+mod search;
 
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
