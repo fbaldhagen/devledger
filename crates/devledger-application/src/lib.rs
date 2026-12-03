@@ -24,6 +24,7 @@ pub mod preferences;
 pub mod projects;
 pub mod remote;
 pub mod repositories;
+pub mod search;
 mod services;
 pub mod status;
 

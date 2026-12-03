@@ -9,6 +9,7 @@ use crate::preferences::PreferencesService;
 use crate::projects::ProjectService;
 use crate::remote::RemoteInventoryService;
 use crate::repositories::RepositoryService;
+use crate::search::SearchService;
 use crate::status::StatusService;
 
 /// The set of use-case services handed to the presentation layer.
@@ -24,6 +25,7 @@ pub struct AppServices {
     pub journal: JournalService,
     pub decisions: DecisionService,
     pub next_actions: NextActionService,
+    pub search: SearchService,
     pub fetch: FetchService,
     pub github: GitHubAccountService,
     pub remote: RemoteInventoryService,

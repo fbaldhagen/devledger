@@ -16,6 +16,7 @@ use devledger_application::preferences::PreferencesService;
 use devledger_application::projects::ProjectService;
 use devledger_application::remote::RemoteInventoryService;
 use devledger_application::repositories::RepositoryService;
+use devledger_application::search::SearchService;
 use devledger_application::status::StatusService;
 use devledger_infrastructure::clock::SystemClock;
 use devledger_infrastructure::credentials;
@@ -169,6 +170,7 @@ fn main() -> ExitCode {
         journal: JournalService::new(store.clone(), clock.clone()),
         decisions: DecisionService::new(store.clone(), clock.clone()),
         next_actions: NextActionService::new(store.clone(), clock.clone()),
+        search: SearchService::new(store.clone()),
         history: HistoryService::new(git),
         preferences: PreferencesService::new(store.clone()),
         remote: RemoteInventoryService::new(
