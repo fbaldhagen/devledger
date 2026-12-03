@@ -96,6 +96,16 @@ journal-entry and decision links; "done" is derived from `completed_at`.
 in one project. The UI shows one shared checklist panel
 (`ui/src/views/next_actions.rs`) on the project, journal and decision readers.
 
+## Search
+
+See [ADR 0016](../decisions/0016-unified-search.md). Migration 0008 adds one
+external-content FTS5 index per kind (projects, repositories, journal entries,
+decisions, next actions) kept current by triggers. `SearchQuery` reduces typed
+text to plain words; `SqliteStore` implements `SearchStore` by quoting each
+word as a prefix phrase, so no input acts as FTS5 syntax. Results are grouped
+by kind. The UI is a palette window (`Ctrl+K`/`Ctrl+F`) whose results are
+opened through each view's `focus`.
+
 ## GitHub
 
 See [ADR 0010](../decisions/0010-credentials-and-github-sign-in.md) (sign-in and
