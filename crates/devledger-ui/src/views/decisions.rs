@@ -493,6 +493,12 @@ impl DecisionsView {
         self.inner.reload();
     }
 
+    /// Selects a decision for a search result. Returns `false`, changing
+    /// nothing, while a decision is being edited.
+    pub fn focus(&self, id: DecisionId) -> bool {
+        self.inner.focus_decision(id)
+    }
+
     #[allow(clippy::too_many_lines)] // one place that connects every control
     fn wire(this: &Rc<Inner>) {
         this.list.connect_retry({
@@ -630,6 +636,24 @@ impl Inner {
 
     fn find(&self, id: DecisionId) -> Option<Decision> {
         self.decisions.borrow().iter().find(|d| d.id == id).cloned()
+    }
+
+    /// Selects `id` for a search result: clears every filter and the search
+    /// box so nothing hides it. Refused while a decision is being edited.
+    fn focus_decision(self: &Rc<Self>, id: DecisionId) -> bool {
+        if self.editing() {
+            return false;
+        }
+        self.list.clear_search();
+        self.list.reveal_selection_on_next_load();
+        self.updating.set(true);
+        self.project_filter.set_selected(0);
+        self.status_filter.set_selected(0);
+        self.updating.set(false);
+        self.filter.set(Filter::default());
+        self.selected.set(Some(id));
+        self.reload();
+        true
     }
 
     // ---------------------------------------------------------- loading

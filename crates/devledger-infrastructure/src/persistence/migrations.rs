@@ -38,6 +38,10 @@ const MIGRATIONS: &[Migration] = &[
         version: 7,
         sql: include_str!("migrations/0007_next_actions.sql"),
     },
+    Migration {
+        version: 8,
+        sql: include_str!("migrations/0008_search.sql"),
+    },
 ];
 
 /// Schema version produced by the newest migration.

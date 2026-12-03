@@ -2,6 +2,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use devledger_application::AppServices;
+use devledger_application::ports::SearchTarget;
 use devledger_domain::repositories::LocalCheckoutId;
 use gtk4 as gtk;
 use gtk4::prelude::*;
@@ -14,6 +15,7 @@ use crate::explorer::ExplorerView;
 use crate::navigation::Section;
 use crate::remote::RemoteRefreshController;
 use crate::scan::ScanController;
+use crate::search_palette;
 use crate::views::{
     DecisionsView, JournalView, ProjectsView, RepositoriesView, SettingsView, placeholder,
 };
@@ -23,6 +25,7 @@ const SIDEBAR_WIDTH: i32 = 210;
 const START_SECTION: Section = Section::Projects;
 
 /// Builds the main window: navigation sidebar, banner and section pages.
+#[allow(clippy::too_many_lines)] // the one place that creates and wires every view
 pub fn build(
     app: &gtk::Application,
     runner: &BackgroundRunner,
@@ -31,7 +34,7 @@ pub fn build(
     let banner = Banner::new();
     let ctx = UiContext::new(runner.clone(), services.clone(), banner.clone());
 
-    let projects = ProjectsView::new(&ctx);
+    let projects = Rc::new(ProjectsView::new(&ctx));
     let scan = ScanController::new(ctx.clone());
     let remote_refresh = RemoteRefreshController::new(ctx.clone());
     let explorer = Rc::new(ExplorerView::new(&ctx));
@@ -46,10 +49,15 @@ pub fn build(
             }
         }
     });
-    let repositories = RepositoriesView::new(&ctx, &scan, &remote_refresh, open_in_explorer);
+    let repositories = Rc::new(RepositoriesView::new(
+        &ctx,
+        &scan,
+        &remote_refresh,
+        open_in_explorer,
+    ));
     let settings = SettingsView::new(&ctx, &scan, &remote_refresh);
-    let journal = JournalView::new(&ctx);
-    let decisions = DecisionsView::new(&ctx);
+    let journal = Rc::new(JournalView::new(&ctx));
+    let decisions = Rc::new(DecisionsView::new(&ctx));
 
     let pages = gtk::Stack::builder().hexpand(true).vexpand(true).build();
     for section in Section::ALL {
@@ -68,6 +76,8 @@ pub fn build(
     // Single path for showing a section, used by the sidebar, shortcuts and refresh.
     let enter_section: Rc<dyn Fn(Section, bool)> = Rc::new({
         let pages = pages.clone();
+        let (projects, repositories) = (Rc::clone(&projects), Rc::clone(&repositories));
+        let (journal, decisions) = (Rc::clone(&journal), Rc::clone(&decisions));
         move |section, force| {
             pages.set_visible_child_name(section.id());
             // Data is refreshed every time a section is entered.
@@ -94,10 +104,7 @@ pub fn build(
             }
         }
     });
-    let sidebar_scroller = gtk::ScrolledWindow::builder()
-        .child(&sidebar)
-        .hscrollbar_policy(gtk::PolicyType::Never)
-        .build();
+    let side = side_panel(&sidebar);
 
     let main = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
@@ -107,7 +114,7 @@ pub fn build(
 
     let layout = gtk::Paned::builder()
         .orientation(gtk::Orientation::Horizontal)
-        .start_child(&sidebar_scroller)
+        .start_child(&side)
         .end_child(&main)
         .position(SIDEBAR_WIDTH)
         .resize_start_child(false)
@@ -124,11 +131,89 @@ pub fn build(
         .build();
 
     *sidebar_slot.borrow_mut() = Some(sidebar.clone());
-    register_actions(app, &window, &sidebar, &enter_section);
+    let navigate = search_navigation(
+        &sidebar_slot,
+        &projects,
+        &repositories,
+        &journal,
+        &decisions,
+        ctx.banner(),
+    );
+    register_actions(app, &window, &sidebar, &enter_section, &ctx, &navigate);
     select_section(&sidebar, START_SECTION);
     scan_on_launch_if_enabled(&ctx, &scan);
     schedule_remote_refresh(&ctx, &remote_refresh);
     window
+}
+
+/// Where a search result goes: show its section and select the item.
+fn search_navigation(
+    sidebar_slot: &Rc<RefCell<Option<gtk::ListBox>>>,
+    projects: &Rc<ProjectsView>,
+    repositories: &Rc<RepositoriesView>,
+    journal: &Rc<JournalView>,
+    decisions: &Rc<DecisionsView>,
+    banner: &Banner,
+) -> Rc<dyn Fn(SearchTarget)> {
+    let sidebar_slot = Rc::clone(sidebar_slot);
+    let (projects, repositories) = (Rc::clone(projects), Rc::clone(repositories));
+    let (journal, decisions) = (Rc::clone(journal), Rc::clone(decisions));
+    let banner = banner.clone();
+    Rc::new(move |target| {
+        let section = match target {
+            SearchTarget::Project(id) => {
+                projects.focus(id);
+                Section::Projects
+            }
+            SearchTarget::Repository(id) => {
+                repositories.focus(id);
+                Section::Repositories
+            }
+            SearchTarget::JournalEntry(id) => {
+                if !journal.focus(id) {
+                    banner.show_info(
+                        "Finish or cancel the entry you are editing, then search again.",
+                    );
+                }
+                Section::Journal
+            }
+            SearchTarget::Decision(id) => {
+                if !decisions.focus(id) {
+                    banner.show_info(
+                        "Finish or cancel the decision you are editing, then search again.",
+                    );
+                }
+                Section::Decisions
+            }
+        };
+        if let Some(sidebar) = sidebar_slot.borrow().as_ref() {
+            select_section(sidebar, section);
+        }
+    })
+}
+
+/// The left column: the search button above the section list.
+fn side_panel(sidebar: &gtk::ListBox) -> gtk::Box {
+    let scroller = gtk::ScrolledWindow::builder()
+        .child(sidebar)
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .vexpand(true)
+        .build();
+    let search_button = gtk::Button::builder()
+        .label("Search…")
+        .action_name("win.search")
+        .tooltip_text("Search everything (Ctrl+K)")
+        .css_classes(["flat"])
+        .margin_top(6)
+        .margin_start(6)
+        .margin_end(6)
+        .build();
+    let side = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .build();
+    side.append(&search_button);
+    side.append(&scroller);
+    side
 }
 
 fn build_sidebar() -> gtk::ListBox {
@@ -181,6 +266,8 @@ fn register_actions(
     window: &gtk::ApplicationWindow,
     sidebar: &gtk::ListBox,
     enter_section: &Rc<dyn Fn(Section, bool)>,
+    ctx: &UiContext,
+    navigate: &Rc<dyn Fn(SearchTarget)>,
 ) {
     let goto = gio::ActionEntry::<gtk::ApplicationWindow>::builder("goto")
         .parameter_type(Some(glib::VariantTy::STRING))
@@ -209,7 +296,17 @@ fn register_actions(
         })
         .build();
 
-    window.add_action_entries([goto, refresh]);
+    let search = gio::ActionEntry::<gtk::ApplicationWindow>::builder("search")
+        .activate({
+            let ctx = ctx.clone();
+            let navigate = Rc::clone(navigate);
+            move |window, _, _| {
+                search_palette::open(window.upcast_ref(), &ctx, Rc::clone(&navigate));
+            }
+        })
+        .build();
+
+    window.add_action_entries([goto, refresh, search]);
 
     for section in Section::ALL {
         app.set_accels_for_action(
@@ -218,6 +315,7 @@ fn register_actions(
         );
     }
     app.set_accels_for_action("win.refresh", &["F5", "<Control>r"]);
+    app.set_accels_for_action("win.search", &["<Control>k", "<Control>f"]);
 }
 
 /// Starts a scan at launch only when the user has turned that on.

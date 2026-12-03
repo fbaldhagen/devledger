@@ -29,6 +29,8 @@ mod markdown_view;
 mod navigation;
 mod remote;
 mod scan;
+mod search;
+mod search_palette;
 mod status_text;
 mod text;
 mod views;

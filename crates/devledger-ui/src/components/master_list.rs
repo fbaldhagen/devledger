@@ -42,6 +42,9 @@ pub struct MasterList<T: 'static> {
     store: gio::ListStore,
     filtered: gtk::FilterListModel,
     selection: gtk::SingleSelection,
+    view: gtk::ListView,
+    search: gtk::SearchEntry,
+    reveal_next: Cell<bool>,
     state: StateStack,
     config: MasterListConfig<T>,
     loaded: Cell<bool>,
@@ -135,6 +138,9 @@ impl<T: 'static> MasterList<T> {
             store,
             filtered,
             selection,
+            view: list_view,
+            search: search.clone(),
+            reveal_next: Cell::new(false),
             state,
             config,
             loaded: Cell::new(false),
@@ -157,6 +163,18 @@ impl<T: 'static> MasterList<T> {
     #[must_use]
     pub fn widget(&self) -> &gtk::Box {
         &self.root
+    }
+
+    /// Empties the search box so no item is hidden by it.
+    pub fn clear_search(&self) {
+        self.search.set_text("");
+    }
+
+    /// Scrolls the selected item into view the next time items are set and
+    /// the selection is found. One-shot, so a later refresh never moves the
+    /// list under someone who has scrolled elsewhere.
+    pub fn reveal_selection_on_next_load(&self) {
+        self.reveal_next.set(true);
     }
 
     /// Adds a button to an optional second row below the search box.
@@ -210,6 +228,12 @@ impl<T: 'static> MasterList<T> {
 
         self.loaded.set(true);
         self.refresh_state();
+        if let Some(position) = position {
+            if self.reveal_next.replace(false) {
+                self.view
+                    .scroll_to(position, gtk::ListScrollFlags::NONE, None);
+            }
+        }
         position.is_some()
     }
 

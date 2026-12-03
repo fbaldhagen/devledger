@@ -11,6 +11,7 @@ mod journal_store;
 mod next_action_store;
 mod remote_store;
 mod scanner;
+mod search_store;
 mod store;
 
 pub use clock::Clock;
@@ -34,6 +35,7 @@ pub use remote_store::{
 pub use scanner::{
     CheckoutState, RepositoryScanner, ScanIssue, ScanIssueKind, ScanReport, ScanRequest,
 };
+pub use search_store::{SearchHit, SearchKind, SearchStore, SearchTarget};
 pub use store::{
     ArchiveFilter, CheckoutStore, DiscoverySettingsStore, PreferencesStore, ProjectLinkStore,
     ProjectStore, RepositoryStore, StoreError, StoreResult,

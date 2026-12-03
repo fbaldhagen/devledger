@@ -39,6 +39,10 @@ struct Inner {
     list: Rc<MasterList<Project>>,
     pane: DetailPane,
     show_archived: Cell<bool>,
+    archived_toggle: gtk::ToggleButton,
+    /// A search result asked for `selected`; if it is not in the list it may
+    /// be archived, so the archived projects are shown once and tried again.
+    focusing: Cell<bool>,
     selected: Cell<Option<ProjectId>>,
     current: RefCell<Option<ProjectDetail>>,
     list_generation: Cell<u64>,
@@ -73,6 +77,11 @@ impl ProjectsView {
             list,
             pane,
             show_archived: Cell::new(false),
+            archived_toggle: gtk::ToggleButton::builder()
+                .label("Archived")
+                .tooltip_text("Show archived projects")
+                .build(),
+            focusing: Cell::new(false),
             selected: Cell::new(None),
             current: RefCell::new(None),
             list_generation: Cell::new(0),
@@ -89,6 +98,12 @@ impl ProjectsView {
     /// Loads fresh data from the database.
     pub fn reload(&self) {
         self.inner.reload();
+    }
+
+    /// Selects `id`, clearing the search, showing archived projects if that
+    /// is where it turns out to be, and scrolling it into view.
+    pub fn focus(&self, id: ProjectId) {
+        self.inner.focus(id);
     }
 }
 
@@ -125,10 +140,7 @@ impl Inner {
             move |project| this.on_selection(project.map(|p| p.id))
         });
 
-        let archived = gtk::ToggleButton::builder()
-            .label("Archived")
-            .tooltip_text("Show archived projects")
-            .build();
+        let archived = this.archived_toggle.clone();
         archived.connect_toggled({
             let this = Rc::clone(this);
             move |button| {
@@ -165,6 +177,14 @@ impl Inner {
 
     // ---------- loading ----------
 
+    fn focus(self: &Rc<Self>, id: ProjectId) {
+        self.list.clear_search();
+        self.list.reveal_selection_on_next_load();
+        self.selected.set(Some(id));
+        self.focusing.set(true);
+        self.reload();
+    }
+
     fn reload(self: &Rc<Self>) {
         let generation = self.list_generation.get() + 1;
         self.list_generation.set(generation);
@@ -193,6 +213,15 @@ impl Inner {
     fn apply_projects(self: &Rc<Self>, projects: Vec<Project>) {
         let wanted = self.selected.get();
         let reselected = self.list.set_items(projects, |p| Some(p.id) == wanted);
+        if self.focusing.replace(false)
+            && !reselected
+            && wanted.is_some()
+            && !self.show_archived.get()
+        {
+            // Turning the toggle on reloads with archived projects included.
+            self.archived_toggle.set_active(true);
+            return;
+        }
         match (reselected, wanted) {
             (true, Some(id)) => self.load_detail(id),
             _ => self.clear_selection(),

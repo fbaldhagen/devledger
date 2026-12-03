@@ -200,6 +200,12 @@ impl RepositoriesView {
     pub fn reload(&self) {
         self.inner.reload();
     }
+
+    /// Selects a repository for a search result, clearing the search and
+    /// the filters so nothing hides it.
+    pub fn focus(&self, id: RepositoryId) {
+        self.inner.focus(id);
+    }
 }
 
 fn repository_row(row: &RepoRow) -> RowContent {
@@ -520,6 +526,17 @@ impl Inner {
             }
         }
         self.was_scanning.set(running);
+    }
+
+    fn focus(self: &Rc<Self>, id: RepositoryId) {
+        self.list.clear_search();
+        self.list.reveal_selection_on_next_load();
+        self.updating_filters.set(true);
+        self.filters.reset();
+        self.updating_filters.set(false);
+        *self.filter.borrow_mut() = Filter::default();
+        self.selected.set(Some(id));
+        self.reload();
     }
 
     // ---------- loading ----------
@@ -1240,6 +1257,13 @@ impl FilterControls {
         ] {
             let handler = Rc::clone(&handler);
             dropdown.connect_selected_notify(move |_| handler());
+        }
+    }
+
+    /// Back to "everything" (the sort order is left as it is).
+    fn reset(&self) {
+        for dropdown in [&self.scope, &self.owner, &self.visibility, &self.language] {
+            dropdown.set_selected(0);
         }
     }
 
