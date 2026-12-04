@@ -6,6 +6,7 @@ use std::sync::Arc;
 use devledger_application::AppServices;
 use devledger_application::decisions::DecisionService;
 use devledger_application::discovery::{DiscoveryConfig, DiscoveryService};
+use devledger_application::export::ExportService;
 use devledger_application::fetch::FetchService;
 use devledger_application::github::GitHubAccountService;
 use devledger_application::history::HistoryService;
@@ -21,6 +22,7 @@ use devledger_application::status::StatusService;
 use devledger_infrastructure::clock::SystemClock;
 use devledger_infrastructure::credentials;
 use devledger_infrastructure::discovery::FsScanner;
+use devledger_infrastructure::export::FilesystemExporter;
 use devledger_infrastructure::git::{GitCli, GitCliConfig};
 use devledger_infrastructure::github::{
     GitHubAuthClient, GitHubEndpoints, GitHubRestClient, UnavailableGitHub,
@@ -171,6 +173,13 @@ fn main() -> ExitCode {
         decisions: DecisionService::new(store.clone(), clock.clone()),
         next_actions: NextActionService::new(store.clone(), clock.clone()),
         search: SearchService::new(store.clone()),
+        export: ExportService::new(
+            store.clone(),
+            Arc::new(FilesystemExporter::new()),
+            store.clone(),
+            clock.clone(),
+            env!("CARGO_PKG_VERSION"),
+        ),
         history: HistoryService::new(git),
         preferences: PreferencesService::new(store.clone()),
         remote: RemoteInventoryService::new(
