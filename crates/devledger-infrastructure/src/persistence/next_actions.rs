@@ -6,7 +6,7 @@ use devledger_domain::decisions::DecisionId;
 use devledger_domain::next_actions::{ActionTitle, NextAction, NextActionId};
 use devledger_domain::projects::ProjectId;
 use rusqlite::types::Type;
-use rusqlite::{OptionalExtension as _, Row, params};
+use rusqlite::{Connection, OptionalExtension as _, Row, params};
 
 use super::codec::{
     conversion_failure, id_text, opt_id_text, read_id, read_opt_id, read_opt_timestamp,
@@ -31,6 +31,31 @@ fn action_from_row(row: &Row<'_>) -> rusqlite::Result<NextAction> {
         created_at: read_timestamp(row, 8)?,
         updated_at: read_timestamp(row, 9)?,
     })
+}
+
+/// The actions in `scope` in the order the port promises. Shared with the
+/// export snapshot, which runs it inside a larger read transaction.
+pub(super) fn list_in(conn: &Connection, scope: ActionScope) -> rusqlite::Result<Vec<NextAction>> {
+    let (filter, value): (&str, Option<String>) = match scope {
+        ActionScope::All => ("1 = 1", None),
+        ActionScope::Project(id) => ("project_id = ?1", Some(id_text(id))),
+        ActionScope::Repository(id) => ("repository_id = ?1", Some(id_text(id))),
+        ActionScope::JournalEntry(id) => ("journal_entry_id = ?1", Some(id_text(id))),
+        ActionScope::Decision(id) => ("decision_id = ?1", Some(id_text(id))),
+    };
+    // Open first, oldest first; then done, newest completion first.
+    let sql = format!(
+        "SELECT {COLUMNS} FROM next_actions WHERE {filter} \
+         ORDER BY completed_at IS NOT NULL, \
+                  CASE WHEN completed_at IS NULL THEN created_at END ASC, \
+                  completed_at DESC, id ASC"
+    );
+    let mut statement = conn.prepare_cached(&sql)?;
+    let rows = match &value {
+        Some(value) => statement.query_map([value], action_from_row)?,
+        None => statement.query_map([], action_from_row)?,
+    };
+    rows.collect()
 }
 
 impl NextActionStore for SqliteStore {
@@ -99,28 +124,7 @@ impl NextActionStore for SqliteStore {
     }
 
     fn list_actions(&self, scope: ActionScope) -> StoreResult<Vec<NextAction>> {
-        let (filter, value): (&str, Option<String>) = match scope {
-            ActionScope::All => ("1 = 1", None),
-            ActionScope::Project(id) => ("project_id = ?1", Some(id_text(id))),
-            ActionScope::Repository(id) => ("repository_id = ?1", Some(id_text(id))),
-            ActionScope::JournalEntry(id) => ("journal_entry_id = ?1", Some(id_text(id))),
-            ActionScope::Decision(id) => ("decision_id = ?1", Some(id_text(id))),
-        };
-        // Open first, oldest first; then done, newest completion first.
-        let sql = format!(
-            "SELECT {COLUMNS} FROM next_actions WHERE {filter} \
-             ORDER BY completed_at IS NOT NULL, \
-                      CASE WHEN completed_at IS NULL THEN created_at END ASC, \
-                      completed_at DESC, id ASC"
-        );
-        self.with_connection(|conn| {
-            let mut statement = conn.prepare_cached(&sql)?;
-            let rows = match &value {
-                Some(value) => statement.query_map([value], action_from_row)?,
-                None => statement.query_map([], action_from_row)?,
-            };
-            rows.collect()
-        })
+        self.with_connection(|conn| list_in(conn, scope))
     }
 
     fn decision_project(&self, decision: DecisionId) -> StoreResult<Option<ProjectId>> {

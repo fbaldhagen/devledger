@@ -89,6 +89,42 @@ fn last_number(conn: &Connection, project: &str) -> rusqlite::Result<i64> {
         .unwrap_or(0))
 }
 
+/// Every decision with its journal links, most recently changed first.
+/// Shared with the export snapshot, which runs it inside a larger read
+/// transaction.
+pub(super) fn list_all(conn: &Connection) -> rusqlite::Result<Vec<Decision>> {
+    let mut statement = conn.prepare_cached(&format!(
+        "SELECT {COLUMNS} FROM architectural_decisions \
+         ORDER BY updated_at DESC, id DESC"
+    ))?;
+    let mut decisions = statement
+        .query_map([], decision_from_row)?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+
+    // One query for every link, not one per decision.
+    let mut by_decision: HashMap<String, Vec<JournalEntryId>> = HashMap::new();
+    let mut links = conn.prepare_cached(
+        "SELECT decision_id, entry_id FROM decision_journal_links \
+         ORDER BY decision_id, position",
+    )?;
+    let rows = links.query_map([], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            parse_entry_id(&row.get::<_, String>(1)?)?,
+        ))
+    })?;
+    for row in rows {
+        let (decision_id, entry) = row?;
+        by_decision.entry(decision_id).or_default().push(entry);
+    }
+    for decision in &mut decisions {
+        decision.related_entries = by_decision
+            .remove(&id_text(decision.id))
+            .unwrap_or_default();
+    }
+    Ok(decisions)
+}
+
 impl DecisionStore for SqliteStore {
     fn next_decision_number(&self, project: ProjectId) -> StoreResult<DecisionNumber> {
         let used = self.with_connection(|conn| last_number(conn, &id_text(project)))?;
@@ -205,37 +241,6 @@ impl DecisionStore for SqliteStore {
     }
 
     fn list_decisions(&self) -> StoreResult<Vec<Decision>> {
-        self.with_connection(|conn| {
-            let mut statement = conn.prepare_cached(&format!(
-                "SELECT {COLUMNS} FROM architectural_decisions \
-                 ORDER BY updated_at DESC, id DESC"
-            ))?;
-            let mut decisions = statement
-                .query_map([], decision_from_row)?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-
-            // One query for every link, not one per decision.
-            let mut by_decision: HashMap<String, Vec<JournalEntryId>> = HashMap::new();
-            let mut links = conn.prepare_cached(
-                "SELECT decision_id, entry_id FROM decision_journal_links \
-                 ORDER BY decision_id, position",
-            )?;
-            let rows = links.query_map([], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    parse_entry_id(&row.get::<_, String>(1)?)?,
-                ))
-            })?;
-            for row in rows {
-                let (decision_id, entry) = row?;
-                by_decision.entry(decision_id).or_default().push(entry);
-            }
-            for decision in &mut decisions {
-                decision.related_entries = by_decision
-                    .remove(&id_text(decision.id))
-                    .unwrap_or_default();
-            }
-            Ok(decisions)
-        })
+        self.with_connection(|conn| list_all(conn))
     }
 }

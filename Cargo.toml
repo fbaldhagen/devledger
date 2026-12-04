@@ -14,7 +14,7 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.85"
 publish = false
-authors = ["DevLedger contributors"]
+authors = ["Fredrik Baldhagen"]
 repository = ""
 
 [workspace.dependencies]
@@ -28,7 +28,7 @@ devledger-ui = { path = "crates/devledger-ui" }
 directories = "5"
 keyring = { version = "3", default-features = false, features = ["async-secret-service", "tokio", "crypto-rust"] }
 gtk4 = { version = "0.9", features = ["v4_14"] }
-rusqlite = { version = "0.37", features = ["bundled"] }
+rusqlite = { version = "0.37", features = ["bundled", "backup"] }
 pangocairo = "0.20"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
 serde = { version = "1", features = ["derive"] }

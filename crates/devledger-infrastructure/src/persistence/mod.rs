@@ -5,11 +5,13 @@
 //! the same ports if profiling ever justifies it (see ADR 0004). All calls are
 //! blocking: callers run them off the GTK main thread.
 
+mod backup;
 mod checkouts;
 mod codec;
 mod decisions;
 mod discovery;
 mod error;
+mod export;
 mod journal;
 mod links;
 mod migrations;

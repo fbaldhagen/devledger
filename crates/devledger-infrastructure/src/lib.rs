@@ -6,6 +6,7 @@
 pub mod clock;
 pub mod credentials;
 pub mod discovery;
+pub mod export;
 pub mod git;
 pub mod github;
 pub mod logging;

@@ -1,5 +1,6 @@
 use crate::decisions::DecisionService;
 use crate::discovery::DiscoveryService;
+use crate::export::ExportService;
 use crate::fetch::FetchService;
 use crate::github::GitHubAccountService;
 use crate::history::HistoryService;
@@ -26,6 +27,7 @@ pub struct AppServices {
     pub decisions: DecisionService,
     pub next_actions: NextActionService,
     pub search: SearchService,
+    pub export: ExportService,
     pub fetch: FetchService,
     pub github: GitHubAccountService,
     pub remote: RemoteInventoryService,

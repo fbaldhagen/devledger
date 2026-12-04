@@ -1,7 +1,7 @@
 use devledger_domain::common::NameError;
 use devledger_domain::common::PathError;
 
-use crate::ports::{CredentialError, EmptyToken, GitError, GitHubError, StoreError};
+use crate::ports::{CredentialError, EmptyToken, ExportError, GitError, GitHubError, StoreError};
 
 /// Convenience alias used by application-layer operations.
 pub type ApplicationResult<T> = Result<T, ApplicationError>;
@@ -32,6 +32,10 @@ pub enum ApplicationError {
     /// A next action breaks a domain rule.
     #[error("invalid next action: {0}")]
     NextAction(#[from] devledger_domain::next_actions::NextActionError),
+
+    /// An export or a backup could not be written.
+    #[error(transparent)]
+    Export(#[from] ExportError),
 
     /// GitHub could not do what was asked.
     #[error(transparent)]

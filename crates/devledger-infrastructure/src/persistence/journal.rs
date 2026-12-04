@@ -85,6 +85,36 @@ fn write_tags(conn: &Connection, entry: &JournalEntry) -> rusqlite::Result<()> {
     Ok(())
 }
 
+/// Every entry with its tags, most recently changed first. Shared with the
+/// export snapshot, which runs it inside a larger read transaction.
+pub(super) fn list_all(conn: &Connection) -> rusqlite::Result<Vec<JournalEntry>> {
+    let mut statement = conn.prepare_cached(&format!(
+        "SELECT {COLUMNS} FROM journal_entries ORDER BY updated_at DESC, id DESC"
+    ))?;
+    let mut entries = statement
+        .query_map([], entry_from_row)?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+
+    // One query for every tag, not one per entry.
+    let mut by_entry: HashMap<String, Vec<Tag>> = HashMap::new();
+    let mut tags =
+        conn.prepare_cached("SELECT entry_id, tag FROM journal_tags ORDER BY entry_id, position")?;
+    let rows = tags.query_map([], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            parse_tag(&row.get::<_, String>(1)?)?,
+        ))
+    })?;
+    for row in rows {
+        let (entry_id, tag) = row?;
+        by_entry.entry(entry_id).or_default().push(tag);
+    }
+    for entry in &mut entries {
+        entry.tags = by_entry.remove(&id_text(entry.id)).unwrap_or_default();
+    }
+    Ok(entries)
+}
+
 impl JournalStore for SqliteStore {
     fn insert_entry(&self, entry: &JournalEntry) -> StoreResult<()> {
         self.with_connection(|conn| {
@@ -168,34 +198,7 @@ impl JournalStore for SqliteStore {
     }
 
     fn list_entries(&self) -> StoreResult<Vec<JournalEntry>> {
-        self.with_connection(|conn| {
-            let mut statement = conn.prepare_cached(&format!(
-                "SELECT {COLUMNS} FROM journal_entries ORDER BY updated_at DESC, id DESC"
-            ))?;
-            let mut entries = statement
-                .query_map([], entry_from_row)?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-
-            // One query for every tag, not one per entry.
-            let mut by_entry: HashMap<String, Vec<Tag>> = HashMap::new();
-            let mut tags = conn.prepare_cached(
-                "SELECT entry_id, tag FROM journal_tags ORDER BY entry_id, position",
-            )?;
-            let rows = tags.query_map([], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    parse_tag(&row.get::<_, String>(1)?)?,
-                ))
-            })?;
-            for row in rows {
-                let (entry_id, tag) = row?;
-                by_entry.entry(entry_id).or_default().push(tag);
-            }
-            for entry in &mut entries {
-                entry.tags = by_entry.remove(&id_text(entry.id)).unwrap_or_default();
-            }
-            Ok(entries)
-        })
+        self.with_connection(|conn| list_all(conn))
     }
 
     fn list_tags(&self) -> StoreResult<Vec<TagCount>> {

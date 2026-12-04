@@ -3,6 +3,7 @@
 mod clock;
 mod credentials;
 mod decision_store;
+mod export;
 mod git;
 mod github_api;
 mod github_auth;
@@ -19,6 +20,10 @@ pub use credentials::{
     CredentialError, CredentialResult, CredentialStore, EmptyToken, SecretToken, StorageKind,
 };
 pub use decision_store::DecisionStore;
+pub use export::{
+    DatabaseBackup, ExportBundle, ExportError, ExportFile, ExportSnapshot, ExportStore,
+    ExportWriter,
+};
 pub use git::{BoxFuture, GitClient, GitError, GitFetch, GitResult};
 pub use github_api::{
     GitHubApi, ListingPage, ListingStatus, RateLimit, RemoteRepositoryInfo, RepositoryListing,
