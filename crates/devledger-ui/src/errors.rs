@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use devledger_application::ApplicationError;
-use devledger_application::ports::{CredentialError, GitHubError};
+use devledger_application::ports::{CredentialError, ExportError, GitHubError};
 use devledger_domain::common::NameError;
 use devledger_domain::common::PathError;
 use devledger_domain::decisions::DecisionError;
@@ -121,6 +121,7 @@ pub fn user_message(error: &ApplicationError) -> String {
         ApplicationError::Journal(error) => journal_message(error),
         ApplicationError::Decision(error) => decision_message(error),
         ApplicationError::NextAction(error) => next_action_message(error),
+        ApplicationError::Export(error) => export_message(error),
         ApplicationError::Git(error) => sentence(&error.to_string()),
         ApplicationError::GitHub(error) => github_message(error),
         ApplicationError::Credentials(CredentialError::Unavailable) => {
@@ -138,6 +139,47 @@ pub fn user_message(error: &ApplicationError) -> String {
         ApplicationError::Unavailable { resource, source } => {
             tracing::error!(resource, error = %source, "operation failed");
             format!("DevLedger couldn’t use its {resource}. See the log for details.")
+        }
+    }
+}
+
+/// What to tell the person when an export or a backup could not be written.
+/// Nothing is ever left half-written when this appears.
+fn export_message(error: &ExportError) -> String {
+    use std::io::ErrorKind;
+    match error {
+        ExportError::NotAFolder => {
+            "That location is not a folder. Choose a folder and try again.".to_owned()
+        }
+        ExportError::NamesTaken => {
+            "That folder already holds too many items with the same name. Choose another folder."
+                .to_owned()
+        }
+        ExportError::BackupInvalid => {
+            "The backup did not pass its own check, so it was discarded and nothing was saved. \
+             Try again, and make sure the disk has room."
+                .to_owned()
+        }
+        ExportError::Io(io) => match io.kind() {
+            ErrorKind::PermissionDenied => {
+                "DevLedger isn’t allowed to write there. Choose another folder.".to_owned()
+            }
+            ErrorKind::StorageFull => {
+                "There isn’t enough space on that disk. Nothing was saved.".to_owned()
+            }
+            ErrorKind::ReadOnlyFilesystem => {
+                "That location is read-only. Choose another folder.".to_owned()
+            }
+            _ => {
+                tracing::error!(error = %io, "writing an export or backup failed");
+                "The files could not be written. Nothing was saved. See the log for details."
+                    .to_owned()
+            }
+        },
+        ExportError::UnsafePath | ExportError::Store(_) | ExportError::Database(_) => {
+            tracing::error!(error = ?error, "export or backup failed");
+            "The export could not be completed. Nothing was saved. See the log for details."
+                .to_owned()
         }
     }
 }
@@ -348,5 +390,33 @@ mod tests {
             "Paste a token first."
         );
         assert_eq!(user_message(&ApplicationError::Cancelled), "Cancelled.");
+    }
+    #[test]
+    fn export_failures_are_explained_in_plain_language() {
+        use devledger_application::ports::ExportError;
+        use std::io::{Error, ErrorKind};
+        let message = |error: ExportError| user_message(&ApplicationError::Export(error));
+
+        assert!(message(ExportError::NotAFolder).contains("not a folder"));
+        assert!(message(ExportError::NamesTaken).contains("another folder"));
+        assert!(message(ExportError::BackupInvalid).contains("nothing was saved"));
+        assert!(
+            message(ExportError::Io(Error::from(ErrorKind::PermissionDenied)))
+                .contains("isn’t allowed")
+        );
+        assert!(
+            message(ExportError::Io(Error::from(ErrorKind::StorageFull))).contains("enough space")
+        );
+        assert!(
+            message(ExportError::Io(Error::from(ErrorKind::ReadOnlyFilesystem)))
+                .contains("read-only")
+        );
+        let other = message(ExportError::Io(Error::other("secret path /home/x")));
+        assert!(other.contains("Nothing was saved"));
+        assert!(
+            !other.contains("secret"),
+            "raw errors never reach the screen"
+        );
+        assert!(message(ExportError::UnsafePath).contains("Nothing was saved"));
     }
 }

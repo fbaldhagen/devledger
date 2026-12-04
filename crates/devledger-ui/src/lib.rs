@@ -15,6 +15,7 @@
 
 mod actions;
 mod app;
+mod backup;
 pub mod bridge;
 mod components;
 mod context;

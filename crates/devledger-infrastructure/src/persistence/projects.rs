@@ -2,7 +2,7 @@ use devledger_application::ports::{ArchiveFilter, ProjectStore, StoreResult};
 use devledger_domain::common::Timestamp;
 use devledger_domain::projects::{Project, ProjectId, ProjectName};
 use rusqlite::types::Type;
-use rusqlite::{OptionalExtension as _, Row, params};
+use rusqlite::{Connection, OptionalExtension as _, Row, params};
 
 use super::codec::{
     collect_rows, conversion_failure, id_text, opt_id_text, read_id, read_opt_id,
@@ -24,6 +24,17 @@ fn project_from_row(row: &Row<'_>) -> rusqlite::Result<Project> {
         archived_at: read_opt_timestamp(row, 5)?,
         primary_repository: read_opt_id(row, 6)?,
     })
+}
+
+/// Projects ordered by name. Shared with the export snapshot, which runs it
+/// inside a larger read transaction.
+pub(super) fn list_in(conn: &Connection, filter: ArchiveFilter) -> rusqlite::Result<Vec<Project>> {
+    let include_archived = filter == ArchiveFilter::IncludeArchived;
+    let mut statement = conn.prepare_cached(&format!(
+        "SELECT {COLUMNS} FROM projects WHERE ?1 OR archived_at IS NULL \
+         ORDER BY name COLLATE NOCASE, id"
+    ))?;
+    collect_rows(&mut statement, [include_archived], project_from_row)
 }
 
 impl ProjectStore for SqliteStore {
@@ -75,13 +86,6 @@ impl ProjectStore for SqliteStore {
     }
 
     fn list_projects(&self, filter: ArchiveFilter) -> StoreResult<Vec<Project>> {
-        let include_archived = filter == ArchiveFilter::IncludeArchived;
-        self.with_connection(|conn| {
-            let mut statement = conn.prepare_cached(&format!(
-                "SELECT {COLUMNS} FROM projects WHERE ?1 OR archived_at IS NULL \
-                 ORDER BY name COLLATE NOCASE, id"
-            ))?;
-            collect_rows(&mut statement, [include_archived], project_from_row)
-        })
+        self.with_connection(|conn| list_in(conn, filter))
     }
 }

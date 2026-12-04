@@ -112,6 +112,15 @@ fn write(conn: &Connection, sql: &str, repository: &Repository) -> rusqlite::Res
 }
 
 /// Inserts a repository; shared with transactional callers.
+/// Every repository ordered by name. Shared with the export snapshot, which
+/// runs it inside a larger read transaction.
+pub(super) fn list_all(conn: &Connection) -> rusqlite::Result<Vec<Repository>> {
+    let mut statement = conn.prepare_cached(&format!(
+        "SELECT {COLUMNS} FROM repositories ORDER BY name COLLATE NOCASE, id"
+    ))?;
+    collect_rows(&mut statement, [], repository_from_row)
+}
+
 pub(super) fn insert(conn: &Connection, repository: &Repository) -> rusqlite::Result<usize> {
     write(
         conn,
@@ -167,12 +176,7 @@ impl RepositoryStore for SqliteStore {
     }
 
     fn list_repositories(&self) -> StoreResult<Vec<Repository>> {
-        self.with_connection(|conn| {
-            let mut statement = conn.prepare_cached(&format!(
-                "SELECT {COLUMNS} FROM repositories ORDER BY name COLLATE NOCASE, id"
-            ))?;
-            collect_rows(&mut statement, [], repository_from_row)
-        })
+        self.with_connection(|conn| list_all(conn))
     }
 
     fn find_repository_by_remote(

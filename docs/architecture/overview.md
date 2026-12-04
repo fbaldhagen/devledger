@@ -106,6 +106,16 @@ word as a prefix phrase, so no input acts as FTS5 syntax. Results are grouped
 by kind. The UI is a palette window (`Ctrl+K`/`Ctrl+F`) whose results are
 opened through each view's `focus`.
 
+## Export and backup
+
+See [ADR 0017](../decisions/0017-export-and-backup.md). `ExportStore::snapshot`
+reads every note in one transaction; `application/src/export` turns the
+snapshot into the files of an export (Markdown plus `manifest.json`) without
+touching the disk; `FilesystemExporter` writes them into a new, owner-only
+folder and never reuses a name. `SqliteStore` implements `DatabaseBackup` with
+SQLite's online-backup API and verifies the copy before moving it into place.
+Both are offered in Settings and run off the GTK thread.
+
 ## GitHub
 
 See [ADR 0010](../decisions/0010-credentials-and-github-sign-in.md) (sign-in and

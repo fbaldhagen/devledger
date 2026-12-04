@@ -1,5 +1,6 @@
 //! The content views behind each navigation section.
 
+mod backup_section;
 mod decisions;
 mod github_section;
 mod journal;

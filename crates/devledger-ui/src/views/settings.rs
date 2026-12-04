@@ -7,6 +7,7 @@ use gtk4 as gtk;
 use gtk4::gio;
 use gtk4::prelude::*;
 
+use super::backup_section::BackupSection;
 use super::github_section::GitHubSection;
 use super::{clear_list, heading, parent_window};
 use crate::components::PathList;
@@ -119,6 +120,8 @@ impl SettingsView {
         content.append(&scan_row);
         content.append(&result);
         content.append(&issues_frame);
+        content.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+        content.append(BackupSection::new(ctx).widget());
 
         let page = gtk::ScrolledWindow::builder()
             .child(&content)
