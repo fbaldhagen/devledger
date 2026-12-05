@@ -4,10 +4,12 @@ use std::cell::{Cell, RefCell};
 use std::fmt::Write as _;
 use std::rc::Rc;
 
+use devledger_application::ports::EntrySummary;
 use devledger_domain::git::{
     CommitDetails, CommitId, DiffSource, EntryKind, FileChange, FileDiff, WorkingTreeChanges,
     WorkingTreeEntry,
 };
+use devledger_domain::journal::JournalEntryId;
 use gtk4 as gtk;
 use gtk4::gdk;
 use gtk4::prelude::*;
@@ -16,6 +18,7 @@ use super::text::{
     LineStyle, entry_change, entry_row, file_row, format_diff, working_tree_summary,
 };
 use crate::format;
+use crate::links;
 
 /// What the user picked in the file list.
 #[derive(Debug, Clone)]
@@ -40,6 +43,12 @@ pub struct DetailsPane {
     parents_row: gtk::Box,
     parents: gtk::Box,
     message: gtk::Label,
+    /// Notes about the shown commit and the button that writes a new one;
+    /// hidden for local changes.
+    notes_box: gtk::Box,
+    notes_heading: gtk::Label,
+    notes_links: gtk::Box,
+    new_note: gtk::Button,
     compare_row: gtk::Box,
     compare: gtk::DropDown,
     compare_model: gtk::StringList,
@@ -52,6 +61,8 @@ pub struct DetailsPane {
     on_parent: Handler<CommitId>,
     on_compare: Handler<usize>,
     on_file: Handler<Option<FileTarget>>,
+    on_new_note: Handler<()>,
+    on_open_note: Handler<JournalEntryId>,
 }
 
 impl DetailsPane {
@@ -96,6 +107,37 @@ impl DetailsPane {
         );
         parents_row.append(&parents);
 
+        let notes_heading = gtk::Label::builder()
+            .xalign(0.0)
+            .css_classes(["dim-label", "caption"])
+            .visible(false)
+            .build();
+        let notes_links = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(2)
+            .build();
+        let new_note = gtk::Button::builder()
+            .label("Link a Note to This Commit…")
+            .tooltip_text("Write a journal entry about this commit")
+            .halign(gtk::Align::Start)
+            .build();
+        let notes_box = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(4)
+            .build();
+        notes_box.append(&notes_heading);
+        // A commit can have many notes; the list scrolls instead of pushing
+        // the changed files out of sight.
+        notes_box.append(
+            &gtk::ScrolledWindow::builder()
+                .child(&notes_links)
+                .hscrollbar_policy(gtk::PolicyType::Never)
+                .propagate_natural_height(true)
+                .max_content_height(96)
+                .build(),
+        );
+        notes_box.append(&new_note);
+
         let compare_model = gtk::StringList::new(&[]);
         let compare = gtk::DropDown::builder().model(&compare_model).build();
         let compare_row = gtk::Box::builder().spacing(6).visible(false).build();
@@ -126,6 +168,7 @@ impl DetailsPane {
             hash_row.upcast_ref(),
             parents_row.upcast_ref(),
             message.upcast_ref(),
+            notes_box.upcast_ref(),
             compare_row.upcast_ref(),
             summary.upcast_ref(),
             files_frame.upcast_ref(),
@@ -159,7 +202,7 @@ impl DetailsPane {
             .orientation(gtk::Orientation::Vertical)
             .start_child(&info_scroller)
             .end_child(&diff_scroller)
-            .position(340)
+            .position(400)
             .shrink_start_child(false)
             .shrink_end_child(false)
             .build();
@@ -186,6 +229,10 @@ impl DetailsPane {
             parents_row,
             parents,
             message,
+            notes_box,
+            notes_heading,
+            notes_links,
+            new_note,
             compare_row,
             compare,
             compare_model,
@@ -197,6 +244,8 @@ impl DetailsPane {
             on_parent: RefCell::new(None),
             on_compare: RefCell::new(None),
             on_file: RefCell::new(None),
+            on_new_note: RefCell::new(None),
+            on_open_note: RefCell::new(None),
         });
         Self::wire(&pane, &copy);
         pane
@@ -219,7 +268,24 @@ impl DetailsPane {
         *self.on_file.borrow_mut() = Some(Rc::new(f));
     }
 
+    pub fn connect_new_note(&self, f: impl Fn(()) + 'static) {
+        *self.on_new_note.borrow_mut() = Some(Rc::new(f));
+    }
+
+    pub fn connect_open_note(&self, f: impl Fn(JournalEntryId) + 'static) {
+        *self.on_open_note.borrow_mut() = Some(Rc::new(f));
+    }
+
     fn wire(this: &Rc<Self>, copy: &gtk::Button) {
+        this.new_note.connect_clicked({
+            let this = Rc::clone(this);
+            move |_| {
+                let callback = this.on_new_note.borrow().clone();
+                if let Some(callback) = callback {
+                    callback(());
+                }
+            }
+        });
         copy.connect_clicked({
             let this = Rc::clone(this);
             move |button| button.clipboard().set_text(&this.hash.text())
@@ -289,6 +355,9 @@ impl DetailsPane {
         self.message.set_visible(!body.is_empty());
 
         self.fill_compare(&details.parents, parent_index);
+        // The notes arrive separately (`show_notes`); until then show none.
+        self.clear_notes();
+        self.notes_box.set_visible(true);
 
         let (added, removed) = details.line_totals();
         let files = details.files.len();
@@ -320,6 +389,41 @@ impl DetailsPane {
         let rows: Vec<(String, String)> = details.files.iter().map(file_row).collect();
         self.fill_files(targets, &rows);
         self.root.set_visible_child_name("details");
+    }
+
+    fn clear_notes(&self) {
+        while let Some(child) = self.notes_links.first_child() {
+            self.notes_links.remove(&child);
+        }
+        self.notes_heading.set_visible(false);
+    }
+
+    /// Lists the notes about the shown commit, each a link to the journal.
+    pub fn show_notes(self: &Rc<Self>, notes: &[EntrySummary]) {
+        self.clear_notes();
+        self.notes_heading
+            .set_text(&links::notes_heading(notes.len()));
+        self.notes_heading.set_visible(true);
+        for note in notes {
+            let (title, detail) = links::note_link(note, &format::timestamp);
+            let button = gtk::Button::builder()
+                .label(format!("{title}  ({detail})"))
+                .css_classes(["flat"])
+                .halign(gtk::Align::Start)
+                .tooltip_text("Open this note in the Journal")
+                .build();
+            button.connect_clicked({
+                let this = Rc::clone(self);
+                let id = note.id;
+                move |_| {
+                    let callback = this.on_open_note.borrow().clone();
+                    if let Some(callback) = callback {
+                        callback(id);
+                    }
+                }
+            });
+            self.notes_links.append(&button);
+        }
     }
 
     fn fill_parents(&self, parents: &[CommitId]) {
@@ -378,6 +482,7 @@ impl DetailsPane {
         self.hash_row.set_visible(false);
         self.parents_row.set_visible(false);
         self.message.set_visible(false);
+        self.notes_box.set_visible(false);
         self.compare_row.set_visible(false);
         self.summary.set_text(&working_tree_summary(changes));
 

@@ -25,6 +25,7 @@ mod explorer;
 mod format;
 mod inventory;
 mod journal;
+mod links;
 mod markdown;
 mod markdown_view;
 mod navigation;

@@ -10,6 +10,7 @@ use devledger_application::history::PageSizer;
 use devledger_application::ports::{HistorySelection, ParentChoice};
 use devledger_application::status::CheckoutObservation;
 use devledger_domain::git::{CommitId, GitRef, HeadState, RefKind, WorkingTreeChanges};
+use devledger_domain::journal::{EntryInput, JournalEntryId};
 use devledger_domain::repositories::{LocalCheckout, LocalCheckoutId};
 use gtk4 as gtk;
 use gtk4::prelude::*;
@@ -19,6 +20,7 @@ use super::{CommitList, Decoration, DetailsPane, FileTarget};
 use crate::components::{MasterList, MasterListConfig, RowContent, status_page};
 use crate::context::UiContext;
 use crate::errors::user_message;
+use crate::links;
 use crate::status_text::problem_message;
 use crate::text::count;
 
@@ -33,6 +35,9 @@ struct Repo {
     checkout: LocalCheckout,
     changes: WorkingTreeChanges,
 }
+
+/// A function the window hands to a view, filled in after construction.
+type Callback<T> = RefCell<Option<Rc<dyn Fn(T)>>>;
 
 pub struct ExplorerView {
     root: gtk::Stack,
@@ -63,6 +68,9 @@ struct Inner {
     detail_generation: Cell<u64>,
     diff_generation: Cell<u64>,
     current_commit: RefCell<Option<CommitId>>,
+    /// How a note is opened, and how a new one is started; set by the window.
+    open_note: Callback<JournalEntryId>,
+    new_note: Callback<EntryInput>,
 }
 
 impl ExplorerView {
@@ -189,6 +197,8 @@ impl ExplorerView {
             detail_generation: Cell::new(0),
             diff_generation: Cell::new(0),
             current_commit: RefCell::new(None),
+            open_note: RefCell::new(None),
+            new_note: RefCell::new(None),
         });
         Inner::wire(&inner, &refresh);
         Self { root: stack, inner }
@@ -202,6 +212,17 @@ impl ExplorerView {
     /// The next time the explorer is shown, open this checkout.
     pub fn prefer_checkout(&self, id: LocalCheckoutId) {
         self.inner.wanted.set(Some(id));
+    }
+
+    /// Sets what happens when a note about a commit is opened, and when the
+    /// person asks to write a new one.
+    pub fn connect_notes(
+        &self,
+        open_note: Rc<dyn Fn(JournalEntryId)>,
+        new_note: Rc<dyn Fn(EntryInput)>,
+    ) {
+        *self.inner.open_note.borrow_mut() = Some(open_note);
+        *self.inner.new_note.borrow_mut() = Some(new_note);
     }
 
     /// Refreshes the list of checkouts; keeps the open repository's graph.
@@ -296,6 +317,19 @@ impl Inner {
         this.details.connect_file({
             let this = Rc::clone(this);
             move |target| this.load_diff(target)
+        });
+        this.details.connect_new_note({
+            let this = Rc::clone(this);
+            move |()| this.start_note()
+        });
+        this.details.connect_open_note({
+            let this = Rc::clone(this);
+            move |id| {
+                let open = this.open_note.borrow().clone();
+                if let Some(open) = open {
+                    open(id);
+                }
+            }
         });
     }
 
@@ -589,11 +623,55 @@ impl Inner {
                     return;
                 }
                 match result {
-                    Ok(details) => this.details.show_commit(&details, parent_index),
+                    Ok(details) => {
+                        this.details.show_commit(&details, parent_index);
+                        this.load_notes(&details.id, generation);
+                    }
                     Err(error) => this.ctx.banner().show_error(&user_message(&error)),
                 }
             },
         );
+    }
+
+    /// Looks up the notes about the commit just shown. `generation` is the
+    /// commit load's, so a slow answer for a commit no longer shown is dropped.
+    fn load_notes(self: &Rc<Self>, id: &CommitId, generation: u64) {
+        let repository = self
+            .repo
+            .borrow()
+            .as_ref()
+            .and_then(|repo| repo.checkout.repository_id);
+        let (this, hash) = (Rc::clone(self), id.as_str().to_owned());
+        self.ctx.call(
+            move |services| services.journal.notes_for_commit(&hash, repository),
+            move |result| {
+                if this.detail_generation.get() != generation {
+                    return;
+                }
+                // Missing notes must not hide the commit itself.
+                match result {
+                    Ok(notes) => this.details.show_notes(&notes),
+                    Err(error) => tracing::warn!(%error, "could not look up notes"),
+                }
+            },
+        );
+    }
+
+    /// Hands the journal a new note about the commit being shown.
+    fn start_note(&self) {
+        let Some(commit) = self.current_commit.borrow().clone() else {
+            return;
+        };
+        let repository = self
+            .repo
+            .borrow()
+            .as_ref()
+            .and_then(|repo| repo.checkout.repository_id);
+        let input = links::note_about_commit(repository, commit.as_str(), &self.selection.borrow());
+        let new_note = self.new_note.borrow().clone();
+        if let Some(new_note) = new_note {
+            new_note(input);
+        }
     }
 
     fn load_diff(self: &Rc<Self>, target: Option<FileTarget>) {
