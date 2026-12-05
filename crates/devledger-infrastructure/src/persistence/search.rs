@@ -48,7 +48,7 @@ const QUERIES: [(SearchKind, &str); 5] = [
         SearchKind::NextAction,
         "SELECT a.id, a.title, CASE WHEN a.completed_at IS NOT NULL THEN 'Done' END, \
                 snippet(search_actions, -1, '', '', '…', 12), \
-                a.project_id, a.journal_entry_id, a.decision_id \
+                a.project_id, a.journal_entry_id, a.decision_id, a.repository_id \
          FROM search_actions JOIN next_actions a ON a.rowid = search_actions.rowid \
          WHERE search_actions MATCH ?1 \
          ORDER BY bm25(search_actions, 10.0, 1.0), a.id LIMIT ?2",
@@ -92,10 +92,12 @@ fn hit_from_row(kind: SearchKind, row: &Row<'_>) -> rusqlite::Result<SearchHit> 
         SearchKind::NextAction => {
             let entry = read_opt_id(row, 5)?;
             let decision = read_opt_id(row, 6)?;
+            let repository = read_opt_id(row, 7)?;
             decision
                 .map(SearchTarget::Decision)
                 .or(entry.map(SearchTarget::JournalEntry))
                 .or(project.map(SearchTarget::Project))
+                .or(repository.map(SearchTarget::Repository))
         }
     };
     Ok(SearchHit {

@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use devledger_application::ports::{DecisionStore, StoreError, StoreResult};
+use devledger_application::ports::{DecisionStore, DecisionSummary, StoreError, StoreResult};
 use devledger_domain::decisions::{
     Decision, DecisionId, DecisionNumber, DecisionStatus, DecisionTitle,
 };
@@ -242,5 +242,36 @@ impl DecisionStore for SqliteStore {
 
     fn list_decisions(&self) -> StoreResult<Vec<Decision>> {
         self.with_connection(|conn| list_all(conn))
+    }
+
+    fn list_decisions_linking(&self, entry: JournalEntryId) -> StoreResult<Vec<DecisionSummary>> {
+        self.with_connection(|conn| {
+            let mut statement = conn.prepare_cached(
+                "SELECT d.id, d.project_id, d.number, d.title, d.status \
+                 FROM architectural_decisions d \
+                 JOIN decision_journal_links l ON l.decision_id = d.id \
+                 WHERE l.entry_id = ?1 \
+                 ORDER BY d.updated_at DESC, d.id DESC",
+            )?;
+            let rows = statement.query_map([id_text(entry)], |row| {
+                let number: i64 = row.get(2)?;
+                let title: String = row.get(3)?;
+                let status: String = row.get(4)?;
+                Ok(DecisionSummary {
+                    id: read_id(row, 0)?,
+                    project: read_id(row, 1)?,
+                    number: u32::try_from(number)
+                        .ok()
+                        .and_then(DecisionNumber::new)
+                        .ok_or(rusqlite::Error::IntegralValueOutOfRange(2, number))?,
+                    title: DecisionTitle::new(&title)
+                        .map_err(|e| conversion_failure(3, Type::Text, e))?,
+                    status: status
+                        .parse::<DecisionStatus>()
+                        .map_err(|e| conversion_failure(4, Type::Text, e))?,
+                })
+            })?;
+            rows.collect()
+        })
     }
 }

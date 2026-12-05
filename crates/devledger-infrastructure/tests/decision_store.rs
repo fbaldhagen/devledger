@@ -514,3 +514,79 @@ fn decisions_and_the_number_counter_survive_a_restart() {
     assert_eq!(store.get_decision(id).unwrap().unwrap().number.get(), 1);
     assert_eq!(store.next_decision_number(apollo.id).unwrap().get(), 3);
 }
+
+#[test]
+fn decisions_mentioning_an_entry_are_found_newest_first_and_only_those() {
+    let store = store();
+    let apollo = project(&store, "Apollo");
+    let gemini = project(&store, "Gemini");
+    let (wanted, other) = (note(&store, "Wanted"), note(&store, "Other"));
+
+    let link = |decision: Decision, entries: Vec<_>| {
+        let mut changed = decision;
+        changed.related_entries = entries;
+        store.update_decision(&changed).unwrap();
+        changed
+    };
+    let old = link(add(&store, &apollo, "Old", 10), vec![wanted.id]);
+    let new = link(add(&store, &gemini, "New", 30), vec![other.id, wanted.id]);
+    let _unrelated = link(add(&store, &apollo, "Unrelated", 50), vec![other.id]);
+    let _unlinked = add(&store, &apollo, "Unlinked", 60);
+
+    let found = store.list_decisions_linking(wanted.id).unwrap();
+
+    let ids: Vec<_> = found.iter().map(|d| d.id).collect();
+    assert_eq!(ids, [new.id, old.id], "newest change first");
+    assert_eq!(found[0].project, gemini.id);
+    assert_eq!(found[0].number, new.number);
+    assert_eq!(found[0].title, new.title);
+    assert_eq!(found[0].status, new.status);
+    assert_eq!(found[1].project, apollo.id);
+}
+
+#[test]
+fn an_entry_nobody_mentions_or_that_does_not_exist_finds_nothing() {
+    let store = store();
+    let apollo = project(&store, "Apollo");
+    let lonely = note(&store, "Lonely");
+    add(&store, &apollo, "Something", 1);
+
+    assert!(store.list_decisions_linking(lonely.id).unwrap().is_empty());
+    let never_stored = JournalEntry::create(
+        &EntryInput {
+            title: "Never stored".to_owned(),
+            ..EntryInput::default()
+        },
+        at(1),
+    )
+    .unwrap();
+    assert!(
+        store
+            .list_decisions_linking(never_stored.id)
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn the_mentions_follow_edits_and_deletes() {
+    let store = store();
+    let apollo = project(&store, "Apollo");
+    let (a, b) = (note(&store, "A"), note(&store, "B"));
+    let mut decision = add(&store, &apollo, "Moves", 10);
+    decision.related_entries = vec![a.id];
+    store.update_decision(&decision).unwrap();
+    assert_eq!(store.list_decisions_linking(a.id).unwrap().len(), 1);
+
+    // Re-pointing the decision at another entry moves the mention.
+    decision.related_entries = vec![b.id];
+    store.update_decision(&decision).unwrap();
+    assert!(store.list_decisions_linking(a.id).unwrap().is_empty());
+    assert_eq!(store.list_decisions_linking(b.id).unwrap().len(), 1);
+
+    // Deleting the decision removes it, and deleting the entry removes the
+    // mention without touching the decision.
+    store.delete_entry(b.id).unwrap();
+    assert!(store.list_decisions_linking(b.id).unwrap().is_empty());
+    assert!(store.get_decision(decision.id).unwrap().is_some());
+}

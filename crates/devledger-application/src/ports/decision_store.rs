@@ -1,7 +1,21 @@
-use devledger_domain::decisions::{Decision, DecisionId, DecisionNumber};
+use devledger_domain::decisions::{
+    Decision, DecisionId, DecisionNumber, DecisionStatus, DecisionTitle,
+};
+use devledger_domain::journal::JournalEntryId;
 use devledger_domain::projects::ProjectId;
 
 use super::StoreResult;
+
+/// What a list of "decisions that mention this entry" needs: enough to name a
+/// decision and open it, without its five texts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DecisionSummary {
+    pub id: DecisionId,
+    pub project: ProjectId,
+    pub number: DecisionNumber,
+    pub title: DecisionTitle,
+    pub status: DecisionStatus,
+}
 
 /// Persistence of architectural decision records.
 pub trait DecisionStore: Send + Sync {
@@ -32,4 +46,9 @@ pub trait DecisionStore: Send + Sync {
 
     /// Every decision, most recently changed first.
     fn list_decisions(&self) -> StoreResult<Vec<Decision>>;
+
+    /// The decisions that list `entry` among their related journal entries,
+    /// most recently changed first. Empty if there are none or the entry does
+    /// not exist.
+    fn list_decisions_linking(&self, entry: JournalEntryId) -> StoreResult<Vec<DecisionSummary>>;
 }

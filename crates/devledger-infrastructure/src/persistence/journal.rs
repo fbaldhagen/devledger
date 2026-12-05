@@ -2,10 +2,13 @@
 
 use std::collections::HashMap;
 
-use devledger_application::ports::{JournalStore, StoreResult, TagCount};
+use devledger_application::ports::{
+    EntrySummary, JournalStore, MAX_NOTES_PER_COMMIT, StoreResult, TagCount,
+};
 use devledger_domain::journal::{
     BranchRef, CommitRef, EntryTitle, FollowUp, JournalEntry, JournalEntryId, Tag,
 };
+use devledger_domain::repositories::RepositoryId;
 use rusqlite::types::Type;
 use rusqlite::{Connection, OptionalExtension as _, Row, params};
 
@@ -199,6 +202,46 @@ impl JournalStore for SqliteStore {
 
     fn list_entries(&self) -> StoreResult<Vec<JournalEntry>> {
         self.with_connection(|conn| list_all(conn))
+    }
+
+    fn list_entries_for_commit(
+        &self,
+        commit: &str,
+        repository: Option<RepositoryId>,
+    ) -> StoreResult<Vec<EntrySummary>> {
+        self.with_connection(|conn| {
+            // The stored text is the start of the full hash. `substr` cuts the
+            // hash to the stored length, so no user text is ever a pattern,
+            // and a stored text longer than the hash cannot match.
+            let mut statement = conn.prepare_cached(
+                "SELECT id, title, follow_up, updated_at FROM journal_entries \
+                 WHERE commit_id IS NOT NULL \
+                   AND substr(?1, 1, length(commit_id)) = commit_id \
+                   AND (repository_id IS NULL OR repository_id = ?2) \
+                 ORDER BY updated_at DESC, id DESC LIMIT ?3",
+            )?;
+            let rows = statement.query_map(
+                params![
+                    commit.to_ascii_lowercase(),
+                    opt_id_text(repository),
+                    i64::try_from(MAX_NOTES_PER_COMMIT).unwrap_or(i64::MAX),
+                ],
+                |row| {
+                    let title: String = row.get(1)?;
+                    let follow_up: String = row.get(2)?;
+                    Ok(EntrySummary {
+                        id: read_id(row, 0)?,
+                        title: EntryTitle::new(&title)
+                            .map_err(|e| conversion_failure(1, Type::Text, e))?,
+                        follow_up: follow_up
+                            .parse::<FollowUp>()
+                            .map_err(|e| conversion_failure(2, Type::Text, e))?,
+                        updated_at: read_timestamp(row, 3)?,
+                    })
+                },
+            )?;
+            rows.collect()
+        })
     }
 
     fn list_tags(&self) -> StoreResult<Vec<TagCount>> {

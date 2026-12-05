@@ -19,7 +19,7 @@ pub use clock::Clock;
 pub use credentials::{
     CredentialError, CredentialResult, CredentialStore, EmptyToken, SecretToken, StorageKind,
 };
-pub use decision_store::DecisionStore;
+pub use decision_store::{DecisionStore, DecisionSummary};
 pub use export::{
     DatabaseBackup, ExportBundle, ExportError, ExportFile, ExportSnapshot, ExportStore,
     ExportWriter,
@@ -32,7 +32,7 @@ pub use github_auth::{
     DeviceCode, DevicePoll, GitHubAccountInfo, GitHubAuthApi, GitHubError, GitHubResult,
 };
 pub use history::{GitHistory, HistorySelection, LogRequest, MAX_LOG_REQUEST, ParentChoice};
-pub use journal_store::{JournalStore, TagCount};
+pub use journal_store::{EntrySummary, JournalStore, MAX_NOTES_PER_COMMIT, TagCount};
 pub use next_action_store::{ActionScope, NextActionStore};
 pub use remote_store::{
     ListingUpdate, RemoteInventoryStore, RemoteSyncState, SyncFailure, SyncOutcome,
