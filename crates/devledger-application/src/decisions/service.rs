@@ -1,9 +1,10 @@
 use std::sync::Arc;
 
 use devledger_domain::decisions::{Decision, DecisionId, DecisionInput, DecisionNumber};
+use devledger_domain::journal::JournalEntryId;
 
 use crate::error::{ApplicationError, ApplicationResult};
-use crate::ports::{Clock, DecisionStore};
+use crate::ports::{Clock, DecisionStore, DecisionSummary};
 
 /// How far a chain of replacements is followed when looking for a circle.
 /// Real chains are a handful long; this only bounds a corrupted database.
@@ -75,6 +76,15 @@ impl DecisionService {
     /// Every decision, most recently changed first.
     pub fn list(&self) -> ApplicationResult<Vec<Decision>> {
         Ok(self.store.list_decisions()?)
+    }
+
+    /// The decisions that list a journal entry among their related entries,
+    /// most recently changed first.
+    pub fn mentioning_entry(
+        &self,
+        entry: JournalEntryId,
+    ) -> ApplicationResult<Vec<DecisionSummary>> {
+        Ok(self.store.list_decisions_linking(entry)?)
     }
 
     /// A replacement must exist, belong to the same project, and not lead

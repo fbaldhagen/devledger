@@ -3,6 +3,7 @@ use std::rc::Rc;
 
 use devledger_application::AppServices;
 use devledger_application::ports::SearchTarget;
+use devledger_domain::journal::{EntryInput, JournalEntryId};
 use devledger_domain::repositories::LocalCheckoutId;
 use gtk4 as gtk;
 use gtk4::prelude::*;
@@ -78,6 +79,7 @@ pub fn build(
         let pages = pages.clone();
         let (projects, repositories) = (Rc::clone(&projects), Rc::clone(&repositories));
         let (journal, decisions) = (Rc::clone(&journal), Rc::clone(&decisions));
+        let explorer = Rc::clone(&explorer);
         move |section, force| {
             pages.set_visible_child_name(section.id());
             // Data is refreshed every time a section is entered.
@@ -139,6 +141,11 @@ pub fn build(
         &decisions,
         ctx.banner(),
     );
+    journal.connect_navigate(Rc::clone(&navigate));
+    explorer.connect_notes(
+        Rc::clone(&navigate_to_entry(&navigate)),
+        new_note_from_explorer(&sidebar_slot, &journal, ctx.banner()),
+    );
     register_actions(app, &window, &sidebar, &enter_section, &ctx, &navigate);
     select_section(&sidebar, START_SECTION);
     scan_on_launch_if_enabled(&ctx, &scan);
@@ -171,16 +178,14 @@ fn search_navigation(
             }
             SearchTarget::JournalEntry(id) => {
                 if !journal.focus(id) {
-                    banner.show_info(
-                        "Finish or cancel the entry you are editing, then search again.",
-                    );
+                    banner.show_info("Finish or cancel the entry you are editing, then try again.");
                 }
                 Section::Journal
             }
             SearchTarget::Decision(id) => {
                 if !decisions.focus(id) {
                     banner.show_info(
-                        "Finish or cancel the decision you are editing, then search again.",
+                        "Finish or cancel the decision you are editing, then try again.",
                     );
                 }
                 Section::Decisions
@@ -188,6 +193,35 @@ fn search_navigation(
         };
         if let Some(sidebar) = sidebar_slot.borrow().as_ref() {
             select_section(sidebar, section);
+        }
+    })
+}
+
+/// Opening a journal entry from a link is the same as opening it from a
+/// search result.
+fn navigate_to_entry(navigate: &Rc<dyn Fn(SearchTarget)>) -> Rc<dyn Fn(JournalEntryId)> {
+    let navigate = Rc::clone(navigate);
+    Rc::new(move |id| navigate(SearchTarget::JournalEntry(id)))
+}
+
+/// Writing a note about a commit: the journal opens its editor with the
+/// commit filled in, and the Journal section is shown. Refused, with a
+/// banner, while another entry is being edited.
+fn new_note_from_explorer(
+    sidebar_slot: &Rc<RefCell<Option<gtk::ListBox>>>,
+    journal: &Rc<JournalView>,
+    banner: &Banner,
+) -> Rc<dyn Fn(EntryInput)> {
+    let sidebar_slot = Rc::clone(sidebar_slot);
+    let journal = Rc::clone(journal);
+    let banner = banner.clone();
+    Rc::new(move |input| {
+        if !journal.start_note(input) {
+            banner.show_info("Finish or cancel the entry you are editing, then try again.");
+            return;
+        }
+        if let Some(sidebar) = sidebar_slot.borrow().as_ref() {
+            select_section(sidebar, Section::Journal);
         }
     })
 }

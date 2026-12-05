@@ -5,7 +5,9 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use devledger_application::ApplicationResult;
-use devledger_application::ports::{ActionScope, ArchiveFilter, TagCount};
+use devledger_application::ports::{
+    ActionScope, ArchiveFilter, DecisionSummary, SearchTarget, TagCount,
+};
 use devledger_domain::journal::{EntryInput, FollowUp, JournalEntry, JournalEntryId};
 use devledger_domain::next_actions::NextActionInput;
 use devledger_domain::projects::ProjectId;
@@ -20,10 +22,14 @@ use crate::context::UiContext;
 use crate::errors::user_message;
 use crate::format;
 use crate::journal::{self, Filter, FollowUpFilter};
+use crate::links;
 use crate::markdown_view::MarkdownView;
 
 const MAX_SUGGESTIONS: usize = 8;
 const FOLLOW_UP_CHOICES: [FollowUp; 3] = [FollowUp::None, FollowUp::Open, FollowUp::Done];
+
+/// A function the window hands to the view, filled in after construction.
+type Callback<T> = RefCell<Option<Rc<dyn Fn(T)>>>;
 
 /// A list row: an entry with its second line worked out.
 struct EntryRow {
@@ -65,6 +71,11 @@ struct Reader {
     meta: gtk::Label,
     tags: gtk::Label,
     body: MarkdownView,
+    /// "Mentioned in N decisions" and one link per decision; hidden when
+    /// nothing mentions the entry.
+    mentions: gtk::Box,
+    mention_links: gtk::Box,
+    mention_heading: gtk::Label,
     actions: NextActionsPanel,
 }
 
@@ -110,6 +121,14 @@ struct Inner {
     /// Set while code, not the person, changes a control.
     updating: Cell<bool>,
     generation: Cell<u64>,
+    /// Bumped whenever the decisions shown under the reader are asked for
+    /// again, so a slow answer for an earlier entry is dropped.
+    mention_generation: Cell<u64>,
+    /// How a link to a decision is followed; set by the window.
+    navigate: Callback<SearchTarget>,
+    /// A note the explorer asked to write, waiting for the lists the editor
+    /// needs to finish loading.
+    pending_note: RefCell<Option<EntryInput>>,
 }
 
 /// The Journal section.
@@ -182,6 +201,19 @@ impl Reader {
         root.append(&tags);
         root.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
         root.append(&scrolled(body.widget()));
+        let mention_heading = label(&["dim-label", "caption"]);
+        let mention_links = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(2)
+            .build();
+        let mentions = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(4)
+            .visible(false)
+            .build();
+        mentions.append(&mention_heading);
+        mentions.append(&mention_links);
+        root.append(&mentions);
         let actions = NextActionsPanel::new(ctx);
         root.append(&compact(&actions));
         Self {
@@ -190,6 +222,9 @@ impl Reader {
             meta,
             tags,
             body,
+            mentions,
+            mention_links,
+            mention_heading,
             actions,
         }
     }
@@ -424,6 +459,9 @@ impl JournalView {
             session: RefCell::new(None),
             updating: Cell::new(false),
             generation: Cell::new(0),
+            mention_generation: Cell::new(0),
+            navigate: RefCell::new(None),
+            pending_note: RefCell::new(None),
         });
         Self::wire(&inner);
         Self { inner }
@@ -444,6 +482,18 @@ impl JournalView {
     /// nothing, while another entry is being edited.
     pub fn focus(&self, id: JournalEntryId) -> bool {
         self.inner.focus_entry(id)
+    }
+
+    /// Sets how a link to a decision is followed.
+    pub fn connect_navigate(&self, navigate: Rc<dyn Fn(SearchTarget)>) {
+        *self.inner.navigate.borrow_mut() = Some(navigate);
+    }
+
+    /// Opens the editor on a new entry that starts with `prefill`, once the
+    /// lists it needs are loaded. Returns `false`, changing nothing, while
+    /// another entry is being edited.
+    pub fn start_note(&self, prefill: EntryInput) -> bool {
+        self.inner.start_note(prefill)
     }
 
     fn wire(this: &Rc<Inner>) {
@@ -587,6 +637,18 @@ impl Inner {
         true
     }
 
+    /// Writes a new entry that starts with `prefill`. The editor needs the
+    /// project and repository lists, which are read by a load, so the editor
+    /// opens when that load arrives.
+    fn start_note(self: &Rc<Self>, prefill: EntryInput) -> bool {
+        if self.editing() {
+            return false;
+        }
+        *self.pending_note.borrow_mut() = Some(prefill);
+        self.reload();
+        true
+    }
+
     // ---------------------------------------------------------- loading
 
     fn reload(self: &Rc<Self>) {
@@ -623,7 +685,11 @@ impl Inner {
                 }
                 match result {
                     Ok(loaded) => this.apply_loaded(loaded),
-                    Err(error) => this.list.show_error(&user_message(&error)),
+                    Err(error) => {
+                        // Do not open an editor later, out of the blue.
+                        this.pending_note.borrow_mut().take();
+                        this.list.show_error(&user_message(&error));
+                    }
                 }
             },
         );
@@ -636,6 +702,10 @@ impl Inner {
         *self.repositories.borrow_mut() = loaded.repositories;
         self.refresh_tag_filter();
         self.render_list();
+        let prefill = self.pending_note.borrow_mut().take();
+        if let Some(prefill) = prefill {
+            self.open_editor(None, &prefill);
+        }
     }
 
     /// Rebuilds the tag filter, keeping the chosen tag if it still exists.
@@ -722,7 +792,7 @@ impl Inner {
         }
     }
 
-    fn show_entry_by_id(&self, id: JournalEntryId) {
+    fn show_entry_by_id(self: &Rc<Self>, id: JournalEntryId) {
         let entry = self.entries.borrow().iter().find(|e| e.id == id).cloned();
         match entry {
             Some(entry) => self.show_entry(&entry),
@@ -752,7 +822,7 @@ impl Inner {
             )
     }
 
-    fn show_entry(&self, entry: &JournalEntry) {
+    fn show_entry(self: &Rc<Self>, entry: &JournalEntry) {
         let project = entry.project.map(|id| self.project_name(id));
         let repository = entry.repository.map(|id| self.repository_name(id));
         self.reader.title.set_text(entry.title.as_str());
@@ -778,7 +848,67 @@ impl Inner {
                 ..NextActionInput::default()
             },
         });
+        self.load_mentions(entry.id);
         self.pages.set_visible_child_name("view");
+    }
+
+    /// Shows which decisions list `id` among their related entries. The
+    /// list stays hidden until there is at least one.
+    fn load_mentions(self: &Rc<Self>, id: JournalEntryId) {
+        let generation = self.mention_generation.get() + 1;
+        self.mention_generation.set(generation);
+        self.reader.mentions.set_visible(false);
+
+        let this = Rc::clone(self);
+        self.ctx.call(
+            move |services| services.decisions.mentioning_entry(id),
+            move |result| {
+                if this.mention_generation.get() != generation {
+                    return;
+                }
+                // A failed lookup only means the extra list is missing; the
+                // entry itself is already on screen.
+                match result {
+                    Ok(decisions) => this.show_mentions(&decisions),
+                    Err(error) => tracing::warn!(%error, "could not look up decisions"),
+                }
+            },
+        );
+    }
+
+    fn show_mentions(self: &Rc<Self>, decisions: &[DecisionSummary]) {
+        let reader = &self.reader;
+        while let Some(child) = reader.mention_links.first_child() {
+            reader.mention_links.remove(&child);
+        }
+        reader.mentions.set_visible(!decisions.is_empty());
+        if decisions.is_empty() {
+            return;
+        }
+        reader
+            .mention_heading
+            .set_text(&links::mentions_heading(decisions.len()));
+        for decision in decisions {
+            let (title, detail) =
+                links::decision_mention(decision, &self.project_name(decision.project));
+            let button = gtk::Button::builder()
+                .label(format!("{title}  ({detail})"))
+                .css_classes(["flat"])
+                .halign(gtk::Align::Start)
+                .tooltip_text("Open this decision")
+                .build();
+            button.connect_clicked({
+                let this = Rc::clone(self);
+                let target = SearchTarget::Decision(decision.id);
+                move |_| {
+                    let navigate = this.navigate.borrow().clone();
+                    if let Some(navigate) = navigate {
+                        navigate(target);
+                    }
+                }
+            });
+            reader.mention_links.append(&button);
+        }
     }
 
     // --------------------------------------------------------- editing
@@ -856,6 +986,11 @@ impl Inner {
 
     fn begin_edit(self: &Rc<Self>, entry: Option<&JournalEntry>) {
         let input = entry.map(JournalEntry::to_input).unwrap_or_default();
+        self.open_editor(entry.map(|e| e.id), &input);
+    }
+
+    /// Opens the editor holding `input`: for entry `id`, or a new entry.
+    fn open_editor(self: &Rc<Self>, id: Option<JournalEntryId>, input: &EntryInput) {
         let editor = &self.editor;
         self.updating.set(true);
         editor.title.set_text(&input.title);
@@ -890,10 +1025,7 @@ impl Inner {
         // What the editor holds, as the service will see it, is the baseline
         // for "did anything change".
         let original = self.read_input();
-        *self.session.borrow_mut() = Some(Session {
-            id: entry.map(|e| e.id),
-            original,
-        });
+        *self.session.borrow_mut() = Some(Session { id, original });
         self.set_browsing_enabled(false);
         self.update_suggestions();
         self.pages.set_visible_child_name("edit");

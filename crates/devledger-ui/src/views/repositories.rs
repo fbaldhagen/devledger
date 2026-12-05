@@ -5,9 +5,10 @@ use std::rc::Rc;
 
 use devledger_application::ApplicationResult;
 use devledger_application::github::AccountState;
-use devledger_application::ports::RemoteSyncState;
+use devledger_application::ports::{ActionScope, RemoteSyncState};
 use devledger_application::status::{CheckoutObservation, CheckoutStatus};
 use devledger_domain::common::Timestamp;
+use devledger_domain::next_actions::NextActionInput;
 use devledger_domain::repositories::{
     LocalCheckout, LocalCheckoutId, Provider, RemoteRelationship, Repository, RepositoryId,
     Visibility,
@@ -16,7 +17,7 @@ use gtk4 as gtk;
 use gtk4::gio;
 use gtk4::prelude::*;
 
-use super::{clear_list, heading, parent_window};
+use super::{NextActionsPanel, PanelContext, clear_list, heading, parent_window};
 use crate::components::{
     FieldSpec, FormSpec, MasterList, MasterListConfig, RowContent, present_form, status_page,
 };
@@ -114,7 +115,7 @@ impl RepositoriesView {
             empty_title: "No repositories to show",
             empty_description: "Add a folder, scan your folders, or refresh from GitHub. If filters are set, loosen them.",
         });
-        let pane = DetailPane::new();
+        let pane = DetailPane::new(ctx);
 
         let sync_label = gtk::Label::builder()
             .xalign(0.0)
@@ -688,6 +689,16 @@ impl Inner {
         pane.no_checkouts.set_visible(!has_checkouts);
         pane.refresh_button.set_visible(has_checkouts);
 
+        // A repository can belong to several projects, so a new action here
+        // names the repository only; the person can still link it elsewhere.
+        pane.actions.show(PanelContext {
+            scope: ActionScope::Repository(repository.id),
+            links: NextActionInput {
+                repository: Some(repository.id),
+                ..NextActionInput::default()
+            },
+        });
+
         *self.current.borrow_mut() = Some(detail);
         pane.root.set_visible_child_name(DETAIL);
         self.refresh_status();
@@ -1105,10 +1116,12 @@ struct DetailPane {
     checkouts: gtk::ListBox,
     checkouts_frame: gtk::Frame,
     no_checkouts: gtk::Label,
+    /// Next actions that name this repository.
+    actions: NextActionsPanel,
 }
 
 impl DetailPane {
-    fn new() -> Self {
+    fn new(ctx: &UiContext) -> Self {
         let title = gtk::Label::builder()
             .xalign(0.0)
             .wrap(true)
@@ -1170,6 +1183,9 @@ impl DetailPane {
         content.append(&heading_row);
         content.append(&no_checkouts);
         content.append(&checkouts_frame);
+        content.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+        let actions = NextActionsPanel::new(ctx);
+        content.append(actions.widget());
 
         let root = gtk::Stack::builder().hexpand(true).vexpand(true).build();
         root.add_named(
@@ -1198,6 +1214,7 @@ impl DetailPane {
             checkouts,
             checkouts_frame,
             no_checkouts,
+            actions,
         }
     }
 }

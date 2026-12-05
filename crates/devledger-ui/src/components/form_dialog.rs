@@ -66,10 +66,16 @@ impl FieldSpec {
 
     #[must_use]
     pub fn choice(label: &'static str, options: Vec<String>) -> Self {
+        Self::choice_selected(label, options, 0)
+    }
+
+    /// A drop-down that starts on the option at index `selected`.
+    #[must_use]
+    pub fn choice_selected(label: &'static str, options: Vec<String>, selected: usize) -> Self {
         Self {
             label,
             kind: FieldKind::Choice(options),
-            initial: String::new(),
+            initial: selected.to_string(),
         }
     }
 }
@@ -272,6 +278,11 @@ fn append_field(content: &gtk::Box, field: &FieldSpec) -> Input {
         FieldKind::Choice(options) => {
             let labels: Vec<&str> = options.iter().map(String::as_str).collect();
             let drop_down = gtk::DropDown::from_strings(&labels);
+            // `initial` holds the starting index; anything else starts at 0.
+            let start: u32 = field.initial.parse().unwrap_or(0);
+            if usize::try_from(start).is_ok_and(|start| start < labels.len()) {
+                drop_down.set_selected(start);
+            }
             drop_down.update_property(&[gtk::accessible::Property::Label(field.label)]);
             content.append(&drop_down);
             Input::Choice(drop_down)

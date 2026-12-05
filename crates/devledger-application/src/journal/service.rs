@@ -1,9 +1,10 @@
 use std::sync::Arc;
 
-use devledger_domain::journal::{EntryInput, JournalEntry, JournalEntryId};
+use devledger_domain::journal::{CommitRef, EntryInput, JournalEntry, JournalEntryId};
+use devledger_domain::repositories::RepositoryId;
 
 use crate::error::{ApplicationError, ApplicationResult};
-use crate::ports::{Clock, JournalStore, TagCount};
+use crate::ports::{Clock, EntrySummary, JournalStore, TagCount};
 
 /// Use cases for journal entries.
 ///
@@ -74,5 +75,23 @@ impl JournalService {
     /// Every tag in use with its count, for suggestions and filters.
     pub fn tags(&self) -> ApplicationResult<Vec<TagCount>> {
         Ok(self.store.list_tags()?)
+    }
+
+    /// The entries about a commit of a repository, most recently changed
+    /// first. `commit` is the commit's full hash; text that is not a hash
+    /// finds nothing. See [`JournalStore::list_entries_for_commit`] for how
+    /// entries and repositories are matched.
+    pub fn notes_for_commit(
+        &self,
+        commit: &str,
+        repository: Option<RepositoryId>,
+    ) -> ApplicationResult<Vec<EntrySummary>> {
+        // Whatever is not shaped like a hash cannot be what an entry stored.
+        let Ok(commit) = CommitRef::new(commit) else {
+            return Ok(Vec::new());
+        };
+        Ok(self
+            .store
+            .list_entries_for_commit(commit.as_str(), repository)?)
     }
 }

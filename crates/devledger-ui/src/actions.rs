@@ -2,6 +2,7 @@
 
 use devledger_domain::common::Timestamp;
 use devledger_domain::next_actions::{ActionStatus, NextAction};
+use devledger_domain::repositories::RepositoryId;
 
 use crate::text::count;
 
@@ -92,6 +93,65 @@ pub fn completed_label(actions: &[NextAction]) -> String {
         .count();
     let done = u32::try_from(done).unwrap_or(u32::MAX);
     format!("Show {}", count(done, "completed action"))
+}
+
+/// What the repository drop-down in the action form offers: "No repository"
+/// first, then the project's repositories in their order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RepositoryChoices {
+    options: Vec<(String, Option<RepositoryId>)>,
+    selected: usize,
+}
+
+impl RepositoryChoices {
+    /// The labels, in the order the drop-down shows them.
+    #[must_use]
+    pub fn labels(&self) -> Vec<String> {
+        self.options
+            .iter()
+            .map(|(label, _)| label.clone())
+            .collect()
+    }
+
+    /// Which label starts selected.
+    #[must_use]
+    pub fn selected(&self) -> usize {
+        self.selected
+    }
+
+    /// The repository behind the index a form submitted as text. Anything
+    /// that is not a valid index means no repository: nothing is guessed.
+    #[must_use]
+    pub fn chosen(&self, submitted: &str) -> Option<RepositoryId> {
+        let index: usize = submitted.trim().parse().ok()?;
+        self.options.get(index).and_then(|(_, id)| *id)
+    }
+}
+
+/// Builds the choices from the project's `repositories`. A repository the
+/// action already names stays selectable even when the project does not
+/// list it (`current` carries its name), so saving never silently drops it.
+#[must_use]
+pub fn repository_choices(
+    repositories: &[(RepositoryId, String)],
+    current: Option<(RepositoryId, String)>,
+) -> RepositoryChoices {
+    let mut options: Vec<(String, Option<RepositoryId>)> = vec![("No repository".to_owned(), None)];
+    options.extend(
+        repositories
+            .iter()
+            .map(|(id, name)| (name.clone(), Some(*id))),
+    );
+    let mut selected = 0;
+    if let Some((id, name)) = current {
+        selected = if let Some(index) = options.iter().position(|(_, option)| *option == Some(id)) {
+            index
+        } else {
+            options.push((format!("{name} (not in this project)"), Some(id)));
+            options.len() - 1
+        };
+    }
+    RepositoryChoices { options, selected }
 }
 
 #[cfg(test)]
@@ -194,5 +254,62 @@ mod tests {
             "Show 1 completed action"
         );
         assert_eq!(completed_label(&[]), "Show 0 completed actions");
+    }
+
+    fn repo(name: &str) -> (RepositoryId, String) {
+        (RepositoryId::generate(), name.to_owned())
+    }
+
+    #[test]
+    fn the_picker_offers_no_repository_first_then_the_projects_in_order() {
+        let (api, web) = (repo("api"), repo("web"));
+        let choices = repository_choices(&[api.clone(), web.clone()], None);
+        assert_eq!(choices.labels(), ["No repository", "api", "web"]);
+        assert_eq!(choices.selected(), 0);
+        assert_eq!(choices.chosen("0"), None);
+        assert_eq!(choices.chosen("1"), Some(api.0));
+        assert_eq!(choices.chosen("2"), Some(web.0));
+    }
+
+    #[test]
+    fn a_repository_the_action_already_names_starts_selected() {
+        let (api, web) = (repo("api"), repo("web"));
+        let choices = repository_choices(&[api.clone(), web.clone()], Some(web.clone()));
+        assert_eq!(choices.selected(), 2);
+        assert_eq!(choices.labels().len(), 3, "not added twice");
+        assert_eq!(choices.chosen("2"), Some(web.0));
+    }
+
+    #[test]
+    fn a_named_repository_outside_the_project_is_kept_and_says_so() {
+        let (api, stray) = (repo("api"), repo("stray"));
+        let choices = repository_choices(std::slice::from_ref(&api), Some(stray.clone()));
+        assert_eq!(
+            choices.labels(),
+            ["No repository", "api", "stray (not in this project)"]
+        );
+        assert_eq!(choices.selected(), 2);
+        assert_eq!(choices.chosen("2"), Some(stray.0));
+        assert_eq!(choices.chosen("1"), Some(api.0));
+    }
+
+    #[test]
+    fn a_project_without_repositories_still_offers_only_no_repository() {
+        let choices = repository_choices(&[], None);
+        assert_eq!(choices.labels(), ["No repository"]);
+        assert_eq!(choices.chosen("0"), None);
+    }
+
+    #[test]
+    fn a_submitted_index_that_makes_no_sense_means_no_repository() {
+        let api = repo("api");
+        let choices = repository_choices(std::slice::from_ref(&api), Some(api.clone()));
+        for text in ["", "x", "-1", "9", "1.5", "4294967296999"] {
+            assert_eq!(choices.chosen(text), None, "{text:?}");
+        }
+        assert!(
+            choices.chosen(" 1 ").is_some(),
+            "surrounding spaces are fine"
+        );
     }
 }

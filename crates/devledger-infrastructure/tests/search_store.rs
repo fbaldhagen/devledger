@@ -259,6 +259,23 @@ fn next_actions_open_the_most_specific_thing_they_belong_to() {
         i.project = Some(apollo.id);
     });
     action(&store, |i| i.title = "wombat alone".to_owned());
+    let moon = devledger_domain::repositories::Repository::new_local(
+        devledger_domain::repositories::RepositoryName::new("moon").unwrap(),
+        "",
+        at(1),
+    );
+    store.insert_repository(&moon).unwrap();
+    action(&store, |i| {
+        i.title = "wombat with repository".to_owned();
+        i.repository = Some(moon.id);
+    });
+    // A project is the more general home, but still wins over a repository
+    // when both are named, as before.
+    action(&store, |i| {
+        i.title = "wombat with both".to_owned();
+        i.project = Some(apollo.id);
+        i.repository = Some(moon.id);
+    });
 
     let opens: std::collections::HashMap<String, Option<SearchTarget>> = find(&store, "wombat")
         .into_iter()
@@ -277,6 +294,14 @@ fn next_actions_open_the_most_specific_thing_they_belong_to() {
         Some(SearchTarget::Project(apollo.id))
     );
     assert_eq!(opens["wombat alone"], None);
+    assert_eq!(
+        opens["wombat with repository"],
+        Some(SearchTarget::Repository(moon.id))
+    );
+    assert_eq!(
+        opens["wombat with both"],
+        Some(SearchTarget::Project(apollo.id))
+    );
 }
 
 #[test]

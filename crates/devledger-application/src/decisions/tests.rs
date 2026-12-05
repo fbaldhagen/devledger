@@ -361,3 +361,33 @@ fn a_new_decision_cannot_name_a_replacement_from_another_project() {
     born_superseded.superseded_by = Some(same.id);
     assert!(w.service.create(&born_superseded).is_ok());
 }
+
+#[test]
+fn decisions_mentioning_an_entry_come_from_the_links_in_either_project() {
+    let w = world();
+    let (apollo, gemini) = (project(&w, "Apollo"), project(&w, "Gemini"));
+    let entry = JournalEntry::create(
+        &EntryInput {
+            title: "Why".to_owned(),
+            ..EntryInput::default()
+        },
+        Timestamp::from_unix_millis(1),
+    )
+    .unwrap();
+    w.store.insert_entry(&entry).unwrap();
+    let linked = |project, title: &str| DecisionInput {
+        related_entries: vec![entry.id],
+        ..input(project, title)
+    };
+    let a = w.service.create(&linked(apollo, "Apollo's")).unwrap();
+    w.clock.set(2_000);
+    let g = w.service.create(&linked(gemini, "Gemini's")).unwrap();
+    w.service.create(&input(apollo, "Not linked")).unwrap();
+
+    let found = w.service.mentioning_entry(entry.id).unwrap();
+
+    let ids: Vec<_> = found.iter().map(|d| d.id).collect();
+    assert_eq!(ids, [a.id, g.id].iter().rev().copied().collect::<Vec<_>>());
+    assert_eq!(found[0].number, g.number);
+    assert_eq!(found[1].project, apollo);
+}

@@ -1,4 +1,6 @@
-use devledger_domain::journal::{JournalEntry, JournalEntryId, Tag};
+use devledger_domain::common::Timestamp;
+use devledger_domain::journal::{EntryTitle, FollowUp, JournalEntry, JournalEntryId, Tag};
+use devledger_domain::repositories::RepositoryId;
 
 use super::StoreResult;
 
@@ -7,6 +9,18 @@ use super::StoreResult;
 pub struct TagCount {
     pub tag: Tag,
     pub entries: u32,
+}
+
+/// The most notes a commit's list ever holds.
+pub const MAX_NOTES_PER_COMMIT: usize = 50;
+
+/// An entry reduced to what a short list needs, without its body.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EntrySummary {
+    pub id: JournalEntryId,
+    pub title: EntryTitle,
+    pub follow_up: FollowUp,
+    pub updated_at: Timestamp,
 }
 
 /// Persistence of journal entries.
@@ -29,4 +43,20 @@ pub trait JournalStore: Send + Sync {
 
     /// Every tag in use, most used first, then alphabetical.
     fn list_tags(&self) -> StoreResult<Vec<TagCount>>;
+
+    /// The entries about a commit, most recently changed first, at most
+    /// [`MAX_NOTES_PER_COMMIT`].
+    ///
+    /// An entry stores an abbreviated or full hash; it is about `commit` (a
+    /// full hash) when what it stored is the start of it. An entry that names
+    /// a repository is only about the commit in that repository: with
+    /// `repository` set, entries naming another repository are left out; with
+    /// `None` (the checkout belongs to no known repository), only entries
+    /// naming no repository are returned. Entries naming no repository match
+    /// either way.
+    fn list_entries_for_commit(
+        &self,
+        commit: &str,
+        repository: Option<RepositoryId>,
+    ) -> StoreResult<Vec<EntrySummary>>;
 }

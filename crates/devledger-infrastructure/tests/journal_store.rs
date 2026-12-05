@@ -337,3 +337,169 @@ fn a_version_four_database_upgrades_and_keeps_everything() {
     store.insert_entry(&note).unwrap();
     assert_eq!(store.get_entry(note.id).unwrap().unwrap(), note);
 }
+
+/// An entry about `commit` (any hash length), optionally in a repository.
+fn about_commit(
+    store: &SqliteStore,
+    title: &str,
+    commit: &str,
+    repository: Option<&Repository>,
+    updated: i64,
+) -> JournalEntry {
+    let entry = JournalEntry::create(
+        &EntryInput {
+            title: title.to_owned(),
+            commit: Some(commit.to_owned()),
+            repository: repository.map(|r| r.id),
+            ..EntryInput::default()
+        },
+        at(updated),
+    )
+    .unwrap();
+    store.insert_entry(&entry).unwrap();
+    entry
+}
+
+const FULL: &str = "0123456789abcdef0123456789abcdef01234567";
+
+#[test]
+fn an_entry_is_about_a_commit_when_it_stored_the_start_of_its_hash() {
+    let store = store();
+    let short = about_commit(&store, "Short", "0123456", None, 10);
+    let long = about_commit(&store, "Long", &FULL[..30], None, 20);
+    let whole = about_commit(&store, "Whole", FULL, None, 30);
+    let _elsewhere = about_commit(&store, "Elsewhere", "fedcba9876", None, 40);
+    // Same start, but the middle differs: not a prefix of the hash.
+    let _near = about_commit(&store, "Near", "0123456789abcdee", None, 50);
+    // Longer than the hash itself can never be its start.
+    let _too_long = about_commit(&store, "Too long", &format!("{FULL}0"), None, 60);
+    store
+        .insert_entry(
+            &JournalEntry::create(
+                &EntryInput {
+                    title: "No commit".to_owned(),
+                    ..EntryInput::default()
+                },
+                at(70),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+
+    let found = store.list_entries_for_commit(FULL, None).unwrap();
+
+    let ids: Vec<_> = found.iter().map(|e| e.id).collect();
+    assert_eq!(ids, [whole.id, long.id, short.id], "newest change first");
+    assert_eq!(found[2].title.as_str(), "Short");
+    assert_eq!(found[0].updated_at, at(30));
+}
+
+#[test]
+fn the_hash_is_compared_without_regard_to_case() {
+    let store = store();
+    let entry = about_commit(&store, "Upper", "ABCDEF1", None, 1);
+    let found = store
+        .list_entries_for_commit("abcdef1234567890abcdef1234567890abcdef12", None)
+        .unwrap();
+    assert_eq!(found[0].id, entry.id);
+    let found = store
+        .list_entries_for_commit("ABCDEF1234567890ABCDEF1234567890ABCDEF12", None)
+        .unwrap();
+    assert_eq!(found.len(), 1);
+}
+
+#[test]
+fn an_entry_naming_a_repository_is_only_about_commits_in_that_repository() {
+    let store = store();
+    let moon = repository(&store);
+    let sun = {
+        let sun = Repository::new_local(RepositoryName::new("sun").unwrap(), "", at(1));
+        store.insert_repository(&sun).unwrap();
+        sun
+    };
+    let in_moon = about_commit(&store, "In moon", FULL, Some(&moon), 10);
+    let in_sun = about_commit(&store, "In sun", FULL, Some(&sun), 20);
+    let anywhere = about_commit(&store, "Anywhere", FULL, None, 30);
+
+    let ids = |repo: Option<&Repository>| -> Vec<_> {
+        store
+            .list_entries_for_commit(FULL, repo.map(|r| r.id))
+            .unwrap()
+            .iter()
+            .map(|e| e.id)
+            .collect()
+    };
+
+    assert_eq!(ids(Some(&moon)), [anywhere.id, in_moon.id]);
+    assert_eq!(ids(Some(&sun)), [anywhere.id, in_sun.id]);
+    assert_eq!(
+        ids(None),
+        [anywhere.id],
+        "a checkout of no known repository only sees entries naming none"
+    );
+}
+
+#[test]
+fn hostile_commit_text_is_data_not_a_pattern() {
+    let store = store();
+    about_commit(&store, "Some", FULL, None, 1);
+    for text in [
+        "%",
+        "_",
+        "'; DROP TABLE journal_entries; --",
+        "",
+        "0123456%",
+    ] {
+        assert!(
+            store
+                .list_entries_for_commit(text, None)
+                .unwrap()
+                .is_empty(),
+            "{text:?}"
+        );
+    }
+    assert_eq!(store.list_entries().unwrap().len(), 1);
+}
+
+#[test]
+fn a_commit_lists_at_most_the_limit_newest_first() {
+    use devledger_application::ports::MAX_NOTES_PER_COMMIT;
+    let store = store();
+    let total = i64::try_from(MAX_NOTES_PER_COMMIT).unwrap() + 5;
+    for n in 1..=total {
+        about_commit(&store, &format!("Note {n}"), FULL, None, n);
+    }
+    let found = store.list_entries_for_commit(FULL, None).unwrap();
+    assert_eq!(found.len(), MAX_NOTES_PER_COMMIT);
+    assert_eq!(found[0].updated_at, at(total), "the newest is first");
+    assert_eq!(
+        found.last().unwrap().updated_at,
+        at(total - i64::try_from(MAX_NOTES_PER_COMMIT).unwrap() + 1),
+        "the oldest ones are cut"
+    );
+}
+
+#[test]
+fn a_deleted_or_rewritten_entry_stops_being_about_the_commit() {
+    let store = store();
+    let entry = about_commit(&store, "Soon gone", FULL, None, 1);
+    let mut moved = entry.clone();
+    let mut input = moved.to_input();
+    input.commit = Some("fedcba9".to_owned());
+    moved.revise(&input, at(2)).unwrap();
+    store.update_entry(&moved).unwrap();
+    assert!(
+        store
+            .list_entries_for_commit(FULL, None)
+            .unwrap()
+            .is_empty()
+    );
+
+    store.delete_entry(entry.id).unwrap();
+    assert!(
+        store
+            .list_entries_for_commit("fedcba9000", None)
+            .unwrap()
+            .is_empty()
+    );
+}

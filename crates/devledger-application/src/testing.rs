@@ -23,13 +23,13 @@ use devledger_domain::repositories::{
 use crate::cancel::CancelToken;
 use crate::ports::{
     ActionScope, ArchiveFilter, BoxFuture, CheckoutState, CheckoutStore, Clock, CredentialError,
-    CredentialResult, CredentialStore, DecisionStore, DeviceCode, DevicePoll,
-    DiscoverySettingsStore, GitClient, GitError, GitFetch, GitHistory, GitHubAccountInfo,
-    GitHubApi, GitHubAuthApi, GitHubError, GitHubResult, GitResult, JournalStore, ListingPage,
-    ListingUpdate, LogRequest, NextActionStore, ParentChoice, PreferencesStore, ProjectLinkStore,
-    ProjectStore, RemoteInventoryStore, RemoteSyncState, RepositoryListing, RepositoryScanner,
-    RepositoryStore, ScanReport, ScanRequest, SecretToken, StorageKind, StoreError, StoreResult,
-    TagCount,
+    CredentialResult, CredentialStore, DecisionStore, DecisionSummary, DeviceCode, DevicePoll,
+    DiscoverySettingsStore, EntrySummary, GitClient, GitError, GitFetch, GitHistory,
+    GitHubAccountInfo, GitHubApi, GitHubAuthApi, GitHubError, GitHubResult, GitResult,
+    JournalStore, ListingPage, ListingUpdate, LogRequest, MAX_NOTES_PER_COMMIT, NextActionStore,
+    ParentChoice, PreferencesStore, ProjectLinkStore, ProjectStore, RemoteInventoryStore,
+    RemoteSyncState, RepositoryListing, RepositoryScanner, RepositoryStore, ScanReport,
+    ScanRequest, SecretToken, StorageKind, StoreError, StoreResult, TagCount,
 };
 
 /// A clock that advances by one millisecond on every read.
@@ -1026,6 +1026,41 @@ impl JournalStore for InMemoryStore {
         Ok(entries)
     }
 
+    fn list_entries_for_commit(
+        &self,
+        commit: &str,
+        repository: Option<RepositoryId>,
+    ) -> StoreResult<Vec<EntrySummary>> {
+        let commit = commit.to_ascii_lowercase();
+        let mut found: Vec<EntrySummary> = self
+            .state()
+            .journal
+            .values()
+            .filter(|entry| {
+                entry
+                    .commit
+                    .as_ref()
+                    .is_some_and(|stored| commit.starts_with(stored.as_str()))
+                    && entry
+                        .repository
+                        .is_none_or(|named| Some(named) == repository)
+            })
+            .map(|entry| EntrySummary {
+                id: entry.id,
+                title: entry.title.clone(),
+                follow_up: entry.follow_up,
+                updated_at: entry.updated_at,
+            })
+            .collect();
+        found.sort_by(|a, b| {
+            b.updated_at
+                .cmp(&a.updated_at)
+                .then_with(|| b.id.to_string().cmp(&a.id.to_string()))
+        });
+        found.truncate(MAX_NOTES_PER_COMMIT);
+        Ok(found)
+    }
+
     fn list_tags(&self) -> StoreResult<Vec<TagCount>> {
         let mut counts: HashMap<Tag, u32> = HashMap::new();
         for tag in self.state().journal.values().flat_map(|e| e.tags.iter()) {
@@ -1149,6 +1184,33 @@ impl DecisionStore for InMemoryStore {
                 .then_with(|| b.id.to_string().cmp(&a.id.to_string()))
         });
         Ok(decisions)
+    }
+
+    fn list_decisions_linking(&self, entry: JournalEntryId) -> StoreResult<Vec<DecisionSummary>> {
+        let mut found: Vec<(Timestamp, DecisionSummary)> = self
+            .state()
+            .decisions
+            .values()
+            .filter(|decision| decision.related_entries.contains(&entry))
+            .map(|decision| {
+                (
+                    decision.updated_at,
+                    DecisionSummary {
+                        id: decision.id,
+                        project: decision.project,
+                        number: decision.number,
+                        title: decision.title.clone(),
+                        status: decision.status,
+                    },
+                )
+            })
+            .collect();
+        found.sort_by(|(a_time, a), (b_time, b)| {
+            b_time
+                .cmp(a_time)
+                .then_with(|| b.id.to_string().cmp(&a.id.to_string()))
+        });
+        Ok(found.into_iter().map(|(_, summary)| summary).collect())
     }
 }
 

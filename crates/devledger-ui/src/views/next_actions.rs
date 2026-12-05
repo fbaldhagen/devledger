@@ -5,14 +5,17 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
+use devledger_application::ApplicationResult;
 use devledger_application::ports::ActionScope;
 use devledger_domain::next_actions::{ActionStatus, NextAction, NextActionId, NextActionInput};
+use devledger_domain::projects::ProjectId;
+use devledger_domain::repositories::RepositoryId;
 use gtk4 as gtk;
 use gtk4::prelude::*;
 use gtk4::{gio, glib};
 
 use super::{clear_list, heading, parent_window};
-use crate::actions;
+use crate::actions::{self, RepositoryChoices};
 use crate::components::{FieldSpec, FormSpec, present_form};
 use crate::context::UiContext;
 use crate::errors::user_message;
@@ -257,17 +260,78 @@ impl Inner {
         );
     }
 
+    /// Reads what the repository drop-down needs, then calls `done` with the
+    /// choices: the project's repositories, plus `current` if the project
+    /// does not list it. `done` gets `None` when there is no project (nothing
+    /// to choose from) or the lookup failed, and the form is then shown
+    /// without the drop-down.
+    fn with_repository_choices(
+        self: &Rc<Self>,
+        project: Option<ProjectId>,
+        current: Option<RepositoryId>,
+        done: impl FnOnce(Option<RepositoryChoices>) + 'static,
+    ) {
+        let Some(project) = project else {
+            done(None);
+            return;
+        };
+        self.ctx.call(
+            move |services| -> ApplicationResult<RepositoryChoices> {
+                let listed: Vec<(RepositoryId, String)> = services
+                    .projects
+                    .project_repositories(project)?
+                    .into_iter()
+                    .map(|linked| (linked.repository.id, linked.repository.name.to_string()))
+                    .collect();
+                let named = match current {
+                    Some(id) => {
+                        let repository = services.repositories.get_repository(id)?;
+                        Some((id, repository.name.to_string()))
+                    }
+                    None => None,
+                };
+                Ok(actions::repository_choices(&listed, named))
+            },
+            move |result| match result {
+                Ok(choices) => done(Some(choices)),
+                Err(error) => {
+                    tracing::warn!(%error, "could not list repositories for the picker");
+                    done(None);
+                }
+            },
+        );
+    }
+
     fn new_action(self: &Rc<Self>) {
         let Some(links) = self.context.borrow().as_ref().map(|c| c.links.clone()) else {
             return;
         };
+        let this = Rc::clone(self);
+        self.with_repository_choices(links.project, links.repository, move |choices| {
+            this.present_new_action(links, choices);
+        });
+    }
+
+    fn present_new_action(
+        self: &Rc<Self>,
+        links: NextActionInput,
+        choices: Option<RepositoryChoices>,
+    ) {
+        let mut fields = vec![
+            FieldSpec::single_line("What needs doing?", ""),
+            FieldSpec::multi_line("Details (optional)", ""),
+        ];
+        if let Some(choices) = &choices {
+            fields.push(FieldSpec::choice_selected(
+                "Repository (optional)",
+                choices.labels(),
+                choices.selected(),
+            ));
+        }
         let spec = FormSpec {
             title: "New Next Action",
             submit_label: "Add",
-            fields: vec![
-                FieldSpec::single_line("What needs doing?", ""),
-                FieldSpec::multi_line("Details (optional)", ""),
-            ],
+            fields,
         };
         let this = Rc::clone(self);
         present_form(
@@ -278,6 +342,9 @@ impl Inner {
                 input.title.clone_from(&values[0]);
                 input.description.clone_from(&values[1]);
                 input.status = ActionStatus::Open;
+                if let Some(choices) = &choices {
+                    input.repository = choices.chosen(&values[2]);
+                }
                 let this = Rc::clone(&this);
                 this.ctx.clone().call(
                     move |services| services.next_actions.create(&input),
@@ -298,13 +365,33 @@ impl Inner {
             return;
         };
         let original = action.to_input();
+        let this = Rc::clone(self);
+        self.with_repository_choices(original.project, original.repository, move |choices| {
+            this.present_edit_action(id, original, choices);
+        });
+    }
+
+    fn present_edit_action(
+        self: &Rc<Self>,
+        id: NextActionId,
+        original: NextActionInput,
+        choices: Option<RepositoryChoices>,
+    ) {
+        let mut fields = vec![
+            FieldSpec::single_line("What needs doing?", original.title.clone()),
+            FieldSpec::multi_line("Details (optional)", original.description.clone()),
+        ];
+        if let Some(choices) = &choices {
+            fields.push(FieldSpec::choice_selected(
+                "Repository (optional)",
+                choices.labels(),
+                choices.selected(),
+            ));
+        }
         let spec = FormSpec {
             title: "Edit Next Action",
             submit_label: "Save",
-            fields: vec![
-                FieldSpec::single_line("What needs doing?", original.title.clone()),
-                FieldSpec::multi_line("Details (optional)", original.description.clone()),
-            ],
+            fields,
         };
         let this = Rc::clone(self);
         present_form(
@@ -314,6 +401,9 @@ impl Inner {
                 let mut input = original.clone();
                 input.title.clone_from(&values[0]);
                 input.description.clone_from(&values[1]);
+                if let Some(choices) = &choices {
+                    input.repository = choices.chosen(&values[2]);
+                }
                 let this = Rc::clone(&this);
                 this.ctx.clone().call(
                     move |services| services.next_actions.update(id, &input),

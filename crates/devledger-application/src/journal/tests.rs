@@ -208,3 +208,71 @@ fn deleting_removes_the_entry() {
     assert!(w.service.list().unwrap().is_empty());
     assert!(w.store.get_entry(entry.id).unwrap().is_none());
 }
+
+const FULL: &str = "0123456789abcdef0123456789abcdef01234567";
+
+fn about(
+    commit: &str,
+    repository: Option<devledger_domain::repositories::RepositoryId>,
+) -> EntryInput {
+    EntryInput {
+        commit: Some(commit.to_owned()),
+        repository,
+        ..input("About a commit")
+    }
+}
+
+#[test]
+fn notes_for_a_commit_are_the_entries_that_stored_the_start_of_its_hash() {
+    let w = world();
+    let short = w.service.create(&about("0123456", None)).unwrap();
+    let _other = w.service.create(&about("fedcba9", None)).unwrap();
+    let _none = w.service.create(&input("No commit")).unwrap();
+
+    let found = w.service.notes_for_commit(FULL, None).unwrap();
+
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].id, short.id);
+    assert_eq!(found[0].title, short.title);
+    assert_eq!(found[0].follow_up, FollowUp::None);
+}
+
+#[test]
+fn text_that_is_not_a_hash_finds_nothing_instead_of_failing() {
+    let w = world();
+    w.service.create(&about("0123456", None)).unwrap();
+    for text in [
+        "",
+        "abc",
+        "not a hash at all",
+        "0123456 --oops",
+        "0123456\n",
+    ] {
+        // A seven-letter prefix is only searched for when the whole text is a
+        // valid hash reference; "0123456\n" trims to one and is allowed.
+        let found = w.service.notes_for_commit(text, None).unwrap();
+        let expected = usize::from(text.trim() == "0123456");
+        assert_eq!(found.len(), expected, "{text:?}");
+    }
+}
+
+#[test]
+fn notes_for_a_commit_respect_the_repository() {
+    let w = world();
+    let moon = Repository::new_local(
+        RepositoryName::new("moon").unwrap(),
+        "",
+        Timestamp::from_unix_millis(1),
+    );
+    w.store.insert_repository(&moon).unwrap();
+    let named = w.service.create(&about(FULL, Some(moon.id))).unwrap();
+    let anywhere = w.service.create(&about(FULL, None)).unwrap();
+
+    let in_moon = w.service.notes_for_commit(FULL, Some(moon.id)).unwrap();
+    let nowhere = w.service.notes_for_commit(FULL, None).unwrap();
+
+    assert_eq!(in_moon.len(), 2);
+    assert!(in_moon.iter().any(|n| n.id == named.id));
+    assert_eq!(nowhere.len(), 1);
+    assert_eq!(nowhere[0].id, anywhere.id);
+}
