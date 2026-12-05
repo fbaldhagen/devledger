@@ -116,6 +116,16 @@ folder and never reuses a name. `SqliteStore` implements `DatabaseBackup` with
 SQLite's online-backup API and verifies the copy before moving it into place.
 Both are offered in Settings and run off the GTK thread.
 
+## Links between notes and the rest of the app
+
+See [ADR 0018](../decisions/0018-links-between-notes-and-the-rest-of-the-app.md).
+Two read-only store queries (`list_decisions_linking`, `list_entries_for_commit`)
+feed the Journal reader ("mentioned in decisions") and the Git Explorer's commit
+pane ("notes about this commit", "Link a Note to This Commit…"). The views reach
+each other only through callbacks the window supplies. Next actions can name a
+repository: a repository detail page lists them and the action forms offer a
+repository drop-down when a project is known.
+
 ## GitHub
 
 See [ADR 0010](../decisions/0010-credentials-and-github-sign-in.md) (sign-in and
