@@ -12,7 +12,8 @@ use devledger_application::github::GitHubAccountService;
 use devledger_application::history::HistoryService;
 use devledger_application::journal::JournalService;
 use devledger_application::next_actions::NextActionService;
-use devledger_application::ports::{Clock, GitHubApi, GitHubAuthApi};
+use devledger_application::overview::OverviewService;
+use devledger_application::ports::{Clock, CredentialStore, GitHubApi, GitHubAuthApi};
 use devledger_application::preferences::PreferencesService;
 use devledger_application::projects::ProjectService;
 use devledger_application::remote::RemoteInventoryService;
@@ -84,6 +85,68 @@ fn github_clients(endpoints: &GitHubEndpoints) -> (Arc<dyn GitHubAuthApi>, Arc<d
     }
 }
 
+/// Wires every use-case service to the adapters that implement its ports.
+fn build_services(
+    store: &Arc<SqliteStore>,
+    git: &Arc<GitCli>,
+    secrets: Arc<dyn CredentialStore>,
+    endpoints: &GitHubEndpoints,
+) -> AppServices {
+    let clock: Arc<dyn Clock> = Arc::new(SystemClock);
+    let scanner = Arc::new(FsScanner::default());
+    let (github_auth, github_rest) = github_clients(endpoints);
+    let github = GitHubAccountService::new(github_auth, secrets, store.clone());
+    let history = HistoryService::new(git.clone());
+    AppServices {
+        projects: ProjectService::new(store.clone(), store.clone(), store.clone(), clock.clone()),
+        repositories: RepositoryService::new(store.clone(), store.clone(), clock.clone()),
+        discovery: DiscoveryService::new(
+            store.clone(),
+            scanner.clone(),
+            git.clone(),
+            store.clone(),
+            store.clone(),
+            clock.clone(),
+            DiscoveryConfig::default(),
+        ),
+        status: StatusService::new(git.clone(), scanner, clock.clone(), STATUS_CONCURRENCY),
+        fetch: FetchService::new(git.clone(), git.clone(), github.clone(), clock.clone()),
+        journal: JournalService::new(store.clone(), clock.clone()),
+        decisions: DecisionService::new(store.clone(), clock.clone()),
+        next_actions: NextActionService::new(store.clone(), clock.clone()),
+        search: SearchService::new(store.clone()),
+        export: ExportService::new(
+            store.clone(),
+            Arc::new(FilesystemExporter::new()),
+            store.clone(),
+            clock.clone(),
+            env!("CARGO_PKG_VERSION"),
+        ),
+        overview: OverviewService::new(
+            store.clone(),
+            store.clone(),
+            store.clone(),
+            store.clone(),
+            store.clone(),
+            store.clone(),
+            store.clone(),
+            store.clone(),
+            history.clone(),
+            clock.clone(),
+        ),
+        history,
+        preferences: PreferencesService::new(store.clone()),
+        remote: RemoteInventoryService::new(
+            github.clone(),
+            github_rest,
+            store.clone(),
+            store.clone(),
+            clock,
+        ),
+        github,
+    }
+}
+
 fn main() -> ExitCode {
     // Git runs this same program to ask for a credential during a fetch
     // (see ADR 0012). That must happen before anything else, and silently.
@@ -151,46 +214,7 @@ fn main() -> ExitCode {
             Arc::new(credentials::SessionStore::default())
         });
 
-    let clock: Arc<dyn Clock> = Arc::new(SystemClock);
-    let scanner = Arc::new(FsScanner::default());
-    let (github_auth, github_rest) = github_clients(&endpoints);
-    let github = GitHubAccountService::new(github_auth, secrets, store.clone());
-    let services = AppServices {
-        projects: ProjectService::new(store.clone(), store.clone(), store.clone(), clock.clone()),
-        repositories: RepositoryService::new(store.clone(), store.clone(), clock.clone()),
-        discovery: DiscoveryService::new(
-            store.clone(),
-            scanner.clone(),
-            git.clone(),
-            store.clone(),
-            store.clone(),
-            clock.clone(),
-            DiscoveryConfig::default(),
-        ),
-        status: StatusService::new(git.clone(), scanner, clock.clone(), STATUS_CONCURRENCY),
-        fetch: FetchService::new(git.clone(), git.clone(), github.clone(), clock.clone()),
-        journal: JournalService::new(store.clone(), clock.clone()),
-        decisions: DecisionService::new(store.clone(), clock.clone()),
-        next_actions: NextActionService::new(store.clone(), clock.clone()),
-        search: SearchService::new(store.clone()),
-        export: ExportService::new(
-            store.clone(),
-            Arc::new(FilesystemExporter::new()),
-            store.clone(),
-            clock.clone(),
-            env!("CARGO_PKG_VERSION"),
-        ),
-        history: HistoryService::new(git),
-        preferences: PreferencesService::new(store.clone()),
-        remote: RemoteInventoryService::new(
-            github.clone(),
-            github_rest,
-            store.clone(),
-            store.clone(),
-            clock,
-        ),
-        github,
-    };
+    let services = build_services(&store, &git, secrets, &endpoints);
 
     devledger_ui::run(runtime.handle().clone(), services)
 }

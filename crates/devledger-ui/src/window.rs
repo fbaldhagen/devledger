@@ -18,12 +18,12 @@ use crate::remote::RemoteRefreshController;
 use crate::scan::ScanController;
 use crate::search_palette;
 use crate::views::{
-    DecisionsView, JournalView, ProjectsView, RepositoriesView, SettingsView, placeholder,
+    DecisionsView, JournalView, OverviewView, ProjectsView, RepositoriesView, SettingsView,
 };
 
 const DEFAULT_WINDOW_SIZE: (i32, i32) = (1400, 820);
 const SIDEBAR_WIDTH: i32 = 210;
-const START_SECTION: Section = Section::Projects;
+const START_SECTION: Section = Section::Overview;
 
 /// Builds the main window: navigation sidebar, banner and section pages.
 #[allow(clippy::too_many_lines)] // the one place that creates and wires every view
@@ -54,8 +54,9 @@ pub fn build(
         &ctx,
         &scan,
         &remote_refresh,
-        open_in_explorer,
+        Rc::clone(&open_in_explorer),
     ));
+    let overview = Rc::new(OverviewView::new(&ctx));
     let settings = SettingsView::new(&ctx, &scan, &remote_refresh);
     let journal = Rc::new(JournalView::new(&ctx));
     let decisions = Rc::new(DecisionsView::new(&ctx));
@@ -69,7 +70,7 @@ pub fn build(
             Section::Journal => journal.widget().clone().upcast(),
             Section::Decisions => decisions.widget().clone().upcast(),
             Section::GitExplorer => explorer.widget().clone().upcast(),
-            Section::Overview => placeholder(Section::Overview),
+            Section::Overview => overview.widget().clone().upcast(),
         };
         pages.add_named(&page, Some(section.id()));
     }
@@ -79,7 +80,7 @@ pub fn build(
         let pages = pages.clone();
         let (projects, repositories) = (Rc::clone(&projects), Rc::clone(&repositories));
         let (journal, decisions) = (Rc::clone(&journal), Rc::clone(&decisions));
-        let explorer = Rc::clone(&explorer);
+        let (explorer, overview) = (Rc::clone(&explorer), Rc::clone(&overview));
         move |section, force| {
             pages.set_visible_child_name(section.id());
             // Data is refreshed every time a section is entered.
@@ -92,7 +93,8 @@ pub fn build(
                 // Re-reading a repository is heavier, so only on request.
                 Section::GitExplorer if force => explorer.refresh(),
                 Section::GitExplorer => explorer.reload(),
-                Section::Overview => {}
+                // Live readings are taken each time the page is shown.
+                Section::Overview => overview.reload(),
             }
         }
     });
@@ -142,6 +144,7 @@ pub fn build(
         ctx.banner(),
     );
     journal.connect_navigate(Rc::clone(&navigate));
+    overview.connect(Rc::clone(&navigate), open_in_explorer);
     explorer.connect_notes(
         Rc::clone(&navigate_to_entry(&navigate)),
         new_note_from_explorer(&sidebar_slot, &journal, ctx.banner()),
