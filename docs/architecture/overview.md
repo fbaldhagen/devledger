@@ -126,6 +126,15 @@ each other only through callbacks the window supplies. Next actions can name a
 repository: a repository detail page lists them and the action forms offer a
 repository drop-down when a project is known.
 
+## Overview
+
+See [ADR 0019](../decisions/0019-overview.md). `application/src/overview`
+holds the pure attention rules (`concerns`) and `OverviewService`, which reads
+the stored lists in one call and, separately, recent commits from a bounded set
+of checkouts. The UI draws the stored part at once, reads checkouts live
+through `StatusService`, and labels every section live, cached or stored.
+Nothing is read in the background.
+
 ## GitHub
 
 See [ADR 0010](../decisions/0010-credentials-and-github-sign-in.md) (sign-in and
