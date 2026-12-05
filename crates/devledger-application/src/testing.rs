@@ -13,7 +13,7 @@ use devledger_domain::git::{
     BranchComparison, CommitDetails, CommitId, CommitSummary, DiffSource, FileChange, FileDiff,
     GitRef, GitRemote, GitVersion, RepositorySnapshot, WorkingTreeChanges,
 };
-use devledger_domain::journal::{JournalEntry, JournalEntryId, Tag};
+use devledger_domain::journal::{FollowUp, JournalEntry, JournalEntryId, Tag};
 use devledger_domain::next_actions::{NextAction, NextActionId};
 use devledger_domain::projects::{Project, ProjectId, ProjectRepositoryLink};
 use devledger_domain::repositories::{
@@ -27,9 +27,9 @@ use crate::ports::{
     DiscoverySettingsStore, EntrySummary, GitClient, GitError, GitFetch, GitHistory,
     GitHubAccountInfo, GitHubApi, GitHubAuthApi, GitHubError, GitHubResult, GitResult,
     JournalStore, ListingPage, ListingUpdate, LogRequest, MAX_NOTES_PER_COMMIT, NextActionStore,
-    ParentChoice, PreferencesStore, ProjectLinkStore, ProjectStore, RemoteInventoryStore,
-    RemoteSyncState, RepositoryListing, RepositoryScanner, RepositoryStore, ScanReport,
-    ScanRequest, SecretToken, StorageKind, StoreError, StoreResult, TagCount,
+    ParentChoice, PreferencesStore, ProjectLinkStore, ProjectStore, RecentDecision,
+    RemoteInventoryStore, RemoteSyncState, RepositoryListing, RepositoryScanner, RepositoryStore,
+    ScanReport, ScanRequest, SecretToken, StorageKind, StoreError, StoreResult, TagCount,
 };
 
 /// A clock that advances by one millisecond on every read.
@@ -956,6 +956,30 @@ impl GitFetch for FakeFetch {
 }
 
 impl InMemoryStore {
+    /// Summaries of the entries `keep` accepts, newest change first, at most
+    /// `limit` (the order the SQLite adapter promises).
+    fn summaries(&self, limit: usize, keep: impl Fn(&JournalEntry) -> bool) -> Vec<EntrySummary> {
+        let mut found: Vec<EntrySummary> = self
+            .state()
+            .journal
+            .values()
+            .filter(|entry| keep(entry))
+            .map(|entry| EntrySummary {
+                id: entry.id,
+                title: entry.title.clone(),
+                follow_up: entry.follow_up,
+                updated_at: entry.updated_at,
+            })
+            .collect();
+        found.sort_by(|a, b| {
+            b.updated_at
+                .cmp(&a.updated_at)
+                .then_with(|| b.id.to_string().cmp(&a.id.to_string()))
+        });
+        found.truncate(limit);
+        found
+    }
+
     /// Whether the entry's project and repository exist (the database would
     /// refuse it otherwise).
     fn journal_links_exist(state: &State, entry: &JournalEntry) -> bool {
@@ -1059,6 +1083,14 @@ impl JournalStore for InMemoryStore {
         });
         found.truncate(MAX_NOTES_PER_COMMIT);
         Ok(found)
+    }
+
+    fn list_recent_entries(&self, limit: usize) -> StoreResult<Vec<EntrySummary>> {
+        Ok(self.summaries(limit, |_| true))
+    }
+
+    fn list_open_follow_ups(&self, limit: usize) -> StoreResult<Vec<EntrySummary>> {
+        Ok(self.summaries(limit, |entry| entry.follow_up == FollowUp::Open))
     }
 
     fn list_tags(&self) -> StoreResult<Vec<TagCount>> {
@@ -1211,6 +1243,31 @@ impl DecisionStore for InMemoryStore {
                 .then_with(|| b.id.to_string().cmp(&a.id.to_string()))
         });
         Ok(found.into_iter().map(|(_, summary)| summary).collect())
+    }
+
+    fn list_recent_decisions(&self, limit: usize) -> StoreResult<Vec<RecentDecision>> {
+        let mut found: Vec<RecentDecision> = self
+            .state()
+            .decisions
+            .values()
+            .map(|decision| RecentDecision {
+                summary: DecisionSummary {
+                    id: decision.id,
+                    project: decision.project,
+                    number: decision.number,
+                    title: decision.title.clone(),
+                    status: decision.status,
+                },
+                updated_at: decision.updated_at,
+            })
+            .collect();
+        found.sort_by(|a, b| {
+            b.updated_at
+                .cmp(&a.updated_at)
+                .then_with(|| b.summary.id.to_string().cmp(&a.summary.id.to_string()))
+        });
+        found.truncate(limit);
+        Ok(found)
     }
 }
 

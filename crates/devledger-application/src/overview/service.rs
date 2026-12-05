@@ -1,0 +1,261 @@
+use std::collections::HashSet;
+use std::fmt;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use devledger_domain::common::Timestamp;
+use devledger_domain::git::{CommitSummary, HeadState};
+use devledger_domain::next_actions::NextAction;
+use devledger_domain::projects::{Project, ProjectRepositoryLink};
+use devledger_domain::repositories::{LocalCheckout, LocalCheckoutId, Provider, Repository};
+use tokio::sync::Semaphore;
+use tokio::task::JoinSet;
+
+use crate::error::ApplicationResult;
+use crate::history::HistoryService;
+use crate::ports::{
+    ActionScope, ArchiveFilter, CheckoutStore, Clock, DecisionStore, EntrySummary,
+    HistorySelection, JournalStore, NextActionStore, ProjectLinkStore, ProjectStore,
+    RecentDecision, RemoteInventoryStore, RemoteSyncState, RepositoryStore,
+};
+use crate::status::{CheckoutObservation, CheckoutStatus};
+
+/// Open follow-ups the Overview lists. One more is read, so the page can say
+/// that there are others without counting the whole journal.
+pub const MAX_LIST: usize = 8;
+/// Recent notes and decisions the Overview lists.
+pub const RECENT_LIST: usize = 5;
+/// Commits read from each checkout.
+pub const COMMITS_PER_CHECKOUT: usize = 3;
+/// Checkouts asked for recent commits. Each costs a Git process, so the
+/// number is bounded however many checkouts are registered.
+pub const MAX_COMMIT_SOURCES: usize = 40;
+/// Commits the Overview lists, newest first.
+pub const MAX_RECENT_COMMITS: usize = 12;
+/// Git processes running at once for recent commits.
+const COMMIT_CONCURRENCY: usize = 4;
+
+/// Everything the Overview shows that is read from DevLedger's own storage.
+/// None of it needs Git or the network, so it is available at once and
+/// offline.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredOverview {
+    pub generated_at: Timestamp,
+    /// Active and archived projects (archived ones only name old items).
+    pub projects: Vec<Project>,
+    pub repositories: Vec<Repository>,
+    pub checkouts: Vec<LocalCheckout>,
+    /// Links of *active* projects only.
+    pub links: Vec<ProjectRepositoryLink>,
+    /// Every open next action, oldest first.
+    pub open_actions: Vec<NextAction>,
+    /// At most [`MAX_LIST`] + 1, newest change first.
+    pub follow_ups: Vec<EntrySummary>,
+    pub recent_entries: Vec<EntrySummary>,
+    pub recent_decisions: Vec<RecentDecision>,
+    /// What the last GitHub refresh left behind: cached, never live.
+    pub sync: RemoteSyncState,
+}
+
+/// A commit and where it was found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecentCommit {
+    pub checkout: LocalCheckoutId,
+    pub commit: CommitSummary,
+}
+
+/// What reading recent history across checkouts produced.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct RecentCommits {
+    /// Newest first, at most [`MAX_RECENT_COMMITS`].
+    pub commits: Vec<RecentCommit>,
+    /// Checkouts whose history was read successfully.
+    pub read: usize,
+    /// Checkouts left out because of [`MAX_COMMIT_SOURCES`].
+    pub skipped: usize,
+    /// Checkouts whose history could not be read.
+    pub failed: usize,
+}
+
+/// Gathers what the Overview shows.
+#[derive(Clone)]
+pub struct OverviewService {
+    projects: Arc<dyn ProjectStore>,
+    links: Arc<dyn ProjectLinkStore>,
+    repositories: Arc<dyn RepositoryStore>,
+    checkouts: Arc<dyn CheckoutStore>,
+    journal: Arc<dyn JournalStore>,
+    decisions: Arc<dyn DecisionStore>,
+    actions: Arc<dyn NextActionStore>,
+    remote: Arc<dyn RemoteInventoryStore>,
+    history: HistoryService,
+    clock: Arc<dyn Clock>,
+}
+
+impl fmt::Debug for OverviewService {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OverviewService").finish_non_exhaustive()
+    }
+}
+
+impl OverviewService {
+    #[must_use]
+    #[allow(clippy::too_many_arguments)] // one store per kind of thing it summarises
+    pub fn new(
+        projects: Arc<dyn ProjectStore>,
+        links: Arc<dyn ProjectLinkStore>,
+        repositories: Arc<dyn RepositoryStore>,
+        checkouts: Arc<dyn CheckoutStore>,
+        journal: Arc<dyn JournalStore>,
+        decisions: Arc<dyn DecisionStore>,
+        actions: Arc<dyn NextActionStore>,
+        remote: Arc<dyn RemoteInventoryStore>,
+        history: HistoryService,
+        clock: Arc<dyn Clock>,
+    ) -> Self {
+        Self {
+            projects,
+            links,
+            repositories,
+            checkouts,
+            journal,
+            decisions,
+            actions,
+            remote,
+            history,
+            clock,
+        }
+    }
+
+    /// Reads the stored part of the Overview. Synchronous SQLite work: run it
+    /// off the GTK thread.
+    pub fn stored(&self) -> ApplicationResult<StoredOverview> {
+        let projects = self
+            .projects
+            .list_projects(ArchiveFilter::IncludeArchived)?;
+        let mut links = Vec::new();
+        for project in projects.iter().filter(|p| p.archived_at.is_none()) {
+            links.extend(self.links.list_links_for_project(project.id)?);
+        }
+        let open_actions = self
+            .actions
+            .list_actions(ActionScope::All)?
+            .into_iter()
+            .filter(|action| action.completed_at.is_none())
+            .collect();
+        Ok(StoredOverview {
+            generated_at: self.clock.now(),
+            projects,
+            repositories: self.repositories.list_repositories()?,
+            checkouts: self.checkouts.list_checkouts()?,
+            links,
+            open_actions,
+            follow_ups: self.journal.list_open_follow_ups(MAX_LIST + 1)?,
+            recent_entries: self.journal.list_recent_entries(RECENT_LIST)?,
+            recent_decisions: self.decisions.list_recent_decisions(RECENT_LIST)?,
+            sync: self.remote.load_sync_state(Provider::GitHub)?,
+        })
+    }
+
+    /// The newest commits across the checkouts `statuses` read successfully.
+    ///
+    /// Checkouts of repositories that belong to an active project come first,
+    /// then the rest, up to [`MAX_COMMIT_SOURCES`]. A checkout whose history
+    /// cannot be read is counted, never fatal. Dropping the future cancels the
+    /// Git processes it started.
+    pub async fn recent_commits(
+        &self,
+        stored: &StoredOverview,
+        statuses: &[CheckoutStatus],
+    ) -> RecentCommits {
+        let sources = commit_sources(stored, statuses);
+        let skipped = sources.len().saturating_sub(MAX_COMMIT_SOURCES);
+        let permits = Arc::new(Semaphore::new(COMMIT_CONCURRENCY));
+        let mut tasks = JoinSet::new();
+        for (checkout, path) in sources.into_iter().take(MAX_COMMIT_SOURCES) {
+            let (history, permits) = (self.history.clone(), Arc::clone(&permits));
+            tasks.spawn(async move {
+                let _permit = permits.acquire_owned().await.ok()?;
+                let page = history
+                    .page(
+                        &path,
+                        HistorySelection::AllRefs { include_head: true },
+                        0,
+                        COMMITS_PER_CHECKOUT,
+                    )
+                    .await;
+                Some((checkout, page))
+            });
+        }
+
+        let mut result = RecentCommits {
+            skipped,
+            ..RecentCommits::default()
+        };
+        while let Some(joined) = tasks.join_next().await {
+            match joined {
+                Ok(Some((checkout, Ok(page)))) => {
+                    result.read += 1;
+                    result.commits.extend(
+                        page.commits
+                            .into_iter()
+                            .map(|commit| RecentCommit { checkout, commit }),
+                    );
+                }
+                Ok(Some((_, Err(error)))) => {
+                    tracing::debug!(%error, "recent commits unavailable for a checkout");
+                    result.failed += 1;
+                }
+                Ok(None) => result.failed += 1,
+                Err(error) => {
+                    tracing::error!(%error, "recent commits task failed");
+                    result.failed += 1;
+                }
+            }
+        }
+        result.commits.sort_by(|a, b| {
+            b.commit
+                .committed_at
+                .cmp(&a.commit.committed_at)
+                .then_with(|| a.commit.id.to_string().cmp(&b.commit.id.to_string()))
+        });
+        result.commits.truncate(MAX_RECENT_COMMITS);
+        result
+    }
+}
+
+/// The checkouts worth asking for history, in the order to ask: only those
+/// read successfully and holding at least one commit; those whose repository
+/// belongs to an active project first.
+pub(super) fn commit_sources(
+    stored: &StoredOverview,
+    statuses: &[CheckoutStatus],
+) -> Vec<(LocalCheckoutId, PathBuf)> {
+    let in_project: HashSet<_> = stored.links.iter().map(|link| link.repository_id).collect();
+    let readable: HashSet<LocalCheckoutId> = statuses
+        .iter()
+        .filter(|status| match &status.observation {
+            CheckoutObservation::Snapshot(snapshot) => {
+                !matches!(snapshot.head, HeadState::Unborn { .. })
+            }
+            _ => false,
+        })
+        .map(|status| status.checkout_id)
+        .collect();
+    let wanted = |checkout: &&LocalCheckout| readable.contains(&checkout.id);
+    let belongs = |checkout: &&LocalCheckout| {
+        checkout
+            .repository_id
+            .is_some_and(|id| in_project.contains(&id))
+    };
+    let first = stored.checkouts.iter().filter(wanted).filter(belongs);
+    let rest = stored
+        .checkouts
+        .iter()
+        .filter(wanted)
+        .filter(|checkout| !belongs(checkout));
+    first
+        .chain(rest)
+        .map(|checkout| (checkout.id, checkout.path.clone()))
+        .collect()
+}

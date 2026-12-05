@@ -6,6 +6,7 @@ use crate::github::GitHubAccountService;
 use crate::history::HistoryService;
 use crate::journal::JournalService;
 use crate::next_actions::NextActionService;
+use crate::overview::OverviewService;
 use crate::preferences::PreferencesService;
 use crate::projects::ProjectService;
 use crate::remote::RemoteInventoryService;
@@ -27,6 +28,7 @@ pub struct AppServices {
     pub decisions: DecisionService,
     pub next_actions: NextActionService,
     pub search: SearchService,
+    pub overview: OverviewService,
     pub export: ExportService,
     pub fetch: FetchService,
     pub github: GitHubAccountService,

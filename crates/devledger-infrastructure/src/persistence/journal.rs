@@ -226,20 +226,31 @@ impl JournalStore for SqliteStore {
                     opt_id_text(repository),
                     i64::try_from(MAX_NOTES_PER_COMMIT).unwrap_or(i64::MAX),
                 ],
-                |row| {
-                    let title: String = row.get(1)?;
-                    let follow_up: String = row.get(2)?;
-                    Ok(EntrySummary {
-                        id: read_id(row, 0)?,
-                        title: EntryTitle::new(&title)
-                            .map_err(|e| conversion_failure(1, Type::Text, e))?,
-                        follow_up: follow_up
-                            .parse::<FollowUp>()
-                            .map_err(|e| conversion_failure(2, Type::Text, e))?,
-                        updated_at: read_timestamp(row, 3)?,
-                    })
-                },
+                entry_summary,
             )?;
+            rows.collect()
+        })
+    }
+
+    fn list_recent_entries(&self, limit: usize) -> StoreResult<Vec<EntrySummary>> {
+        self.with_connection(|conn| {
+            let mut statement = conn.prepare_cached(
+                "SELECT id, title, follow_up, updated_at FROM journal_entries \
+                 ORDER BY updated_at DESC, id DESC LIMIT ?1",
+            )?;
+            let rows = statement.query_map([sql_limit(limit)], entry_summary)?;
+            rows.collect()
+        })
+    }
+
+    fn list_open_follow_ups(&self, limit: usize) -> StoreResult<Vec<EntrySummary>> {
+        self.with_connection(|conn| {
+            let mut statement = conn.prepare_cached(
+                "SELECT id, title, follow_up, updated_at FROM journal_entries \
+                 WHERE follow_up = 'open' \
+                 ORDER BY updated_at DESC, id DESC LIMIT ?1",
+            )?;
+            let rows = statement.query_map([sql_limit(limit)], entry_summary)?;
             rows.collect()
         })
     }
@@ -259,4 +270,24 @@ impl JournalStore for SqliteStore {
             rows.collect()
         })
     }
+}
+
+/// Reads the four columns every [`EntrySummary`] query selects, in order:
+/// id, title, follow-up, last change.
+fn entry_summary(row: &Row<'_>) -> rusqlite::Result<EntrySummary> {
+    let title: String = row.get(1)?;
+    let follow_up: String = row.get(2)?;
+    Ok(EntrySummary {
+        id: read_id(row, 0)?,
+        title: EntryTitle::new(&title).map_err(|e| conversion_failure(1, Type::Text, e))?,
+        follow_up: follow_up
+            .parse::<FollowUp>()
+            .map_err(|e| conversion_failure(2, Type::Text, e))?,
+        updated_at: read_timestamp(row, 3)?,
+    })
+}
+
+/// A caller's row limit as SQLite's signed integer.
+fn sql_limit(limit: usize) -> i64 {
+    i64::try_from(limit).unwrap_or(i64::MAX)
 }

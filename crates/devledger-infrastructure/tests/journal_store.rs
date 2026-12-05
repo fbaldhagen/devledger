@@ -503,3 +503,72 @@ fn a_deleted_or_rewritten_entry_stops_being_about_the_commit() {
             .is_empty()
     );
 }
+
+// ---- the cheap lists the Overview reads --------------------------------------
+
+fn with_follow_up(title: &str, follow_up: FollowUp, updated: i64) -> JournalEntry {
+    let mut input = entry(title, &[], updated).to_input();
+    input.follow_up = follow_up;
+    JournalEntry::create(&input, at(updated)).unwrap()
+}
+
+fn titles(list: &[devledger_application::ports::EntrySummary]) -> Vec<&str> {
+    list.iter().map(|e| e.title.as_str()).collect()
+}
+
+#[test]
+fn recent_entries_are_the_newest_changes_first_up_to_the_limit() {
+    let store = store();
+    for (title, changed) in [("old", 10), ("newest", 30), ("middle", 20)] {
+        store.insert_entry(&entry(title, &[], changed)).unwrap();
+    }
+
+    assert_eq!(
+        titles(&store.list_recent_entries(2).unwrap()),
+        ["newest", "middle"]
+    );
+    assert_eq!(store.list_recent_entries(10).unwrap().len(), 3);
+    assert!(store.list_recent_entries(0).unwrap().is_empty());
+}
+
+#[test]
+fn open_follow_ups_are_only_the_open_ones() {
+    let store = store();
+    for e in [
+        with_follow_up("open old", FollowUp::Open, 10),
+        with_follow_up("settled", FollowUp::Done, 20),
+        with_follow_up("plain", FollowUp::None, 30),
+        with_follow_up("open new", FollowUp::Open, 40),
+    ] {
+        store.insert_entry(&e).unwrap();
+    }
+
+    let open = store.list_open_follow_ups(10).unwrap();
+
+    assert_eq!(titles(&open), ["open new", "open old"]);
+    assert!(open.iter().all(|e| e.follow_up == FollowUp::Open));
+    assert_eq!(
+        titles(&store.list_open_follow_ups(1).unwrap()),
+        ["open new"]
+    );
+}
+
+#[test]
+fn the_lists_never_read_a_body_and_follow_edits() {
+    let store = store();
+    let mut huge = entry("big", &[], 5).to_input();
+    huge.body = "x".repeat(900_000);
+    let big = JournalEntry::create(&huge, at(5)).unwrap();
+    store.insert_entry(&big).unwrap();
+
+    // An edit that opens a follow-up moves the entry into the open list.
+    assert!(store.list_open_follow_ups(5).unwrap().is_empty());
+    let mut input = big.to_input();
+    input.follow_up = FollowUp::Open;
+    let mut revised = big.clone();
+    revised.revise(&input, at(6)).unwrap();
+    store.update_entry(&revised).unwrap();
+
+    assert_eq!(titles(&store.list_open_follow_ups(5).unwrap()), ["big"]);
+    assert_eq!(store.list_recent_entries(5).unwrap()[0].updated_at, at(6));
+}

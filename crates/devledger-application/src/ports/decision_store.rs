@@ -1,3 +1,4 @@
+use devledger_domain::common::Timestamp;
 use devledger_domain::decisions::{
     Decision, DecisionId, DecisionNumber, DecisionStatus, DecisionTitle,
 };
@@ -15,6 +16,14 @@ pub struct DecisionSummary {
     pub number: DecisionNumber,
     pub title: DecisionTitle,
     pub status: DecisionStatus,
+}
+
+/// A decision as an overview lists it: enough to name it, open it and say
+/// when it last changed, without its five texts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecentDecision {
+    pub summary: DecisionSummary,
+    pub updated_at: Timestamp,
 }
 
 /// Persistence of architectural decision records.
@@ -51,4 +60,8 @@ pub trait DecisionStore: Send + Sync {
     /// most recently changed first. Empty if there are none or the entry does
     /// not exist.
     fn list_decisions_linking(&self, entry: JournalEntryId) -> StoreResult<Vec<DecisionSummary>>;
+
+    /// The decisions changed most recently, newest first, at most `limit`.
+    /// The five texts are never read.
+    fn list_recent_decisions(&self, limit: usize) -> StoreResult<Vec<RecentDecision>>;
 }

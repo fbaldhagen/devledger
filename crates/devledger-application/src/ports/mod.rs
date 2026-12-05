@@ -19,7 +19,7 @@ pub use clock::Clock;
 pub use credentials::{
     CredentialError, CredentialResult, CredentialStore, EmptyToken, SecretToken, StorageKind,
 };
-pub use decision_store::{DecisionStore, DecisionSummary};
+pub use decision_store::{DecisionStore, DecisionSummary, RecentDecision};
 pub use export::{
     DatabaseBackup, ExportBundle, ExportError, ExportFile, ExportSnapshot, ExportStore,
     ExportWriter,

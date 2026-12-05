@@ -59,4 +59,13 @@ pub trait JournalStore: Send + Sync {
         commit: &str,
         repository: Option<RepositoryId>,
     ) -> StoreResult<Vec<EntrySummary>>;
+
+    /// The entries changed most recently, newest first, at most `limit`.
+    /// Bodies are never read: this serves overviews that must stay cheap
+    /// however large the journal grows.
+    fn list_recent_entries(&self, limit: usize) -> StoreResult<Vec<EntrySummary>>;
+
+    /// Entries whose follow-up is still open, most recently changed first,
+    /// at most `limit`.
+    fn list_open_follow_ups(&self, limit: usize) -> StoreResult<Vec<EntrySummary>>;
 }
