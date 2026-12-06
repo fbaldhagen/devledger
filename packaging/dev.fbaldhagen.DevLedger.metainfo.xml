@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>dev.fbaldhagen.DevLedger</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <name>DevLedger</name>
+  <summary>Explore Git history and keep engineering notes and decisions</summary>
+  <developer id="dev.fbaldhagen">
+    <name>Fredrik Baldhagen</name>
+  </developer>
+  <description>
+    <p>
+      DevLedger is a native workspace for a developer's projects. It brings
+      together local Git repositories, repositories on GitHub, a graphical
+      commit history, and the reasoning behind the work.
+    </p>
+    <ul>
+      <li>Organise repositories, local and remote, into projects.</li>
+      <li>Explore the real commit graph, branches, tags and diffs.</li>
+      <li>See what is uncommitted, ahead, behind or diverged, kept apart.</li>
+      <li>Write journal entries, architectural decision records and next actions.</li>
+      <li>Search everything, and export your notes as plain Markdown files.</li>
+    </ul>
+    <p>
+      Your notes stay on your computer. DevLedger contacts GitHub only when
+      you sign in and ask it to refresh or fetch.
+    </p>
+  </description>
+  <url type="homepage">https://fbaldhagen.dev</url>
+  <launchable type="desktop-id">dev.fbaldhagen.DevLedger.desktop</launchable>
+  <provides>
+    <binary>devledger</binary>
+  </provides>
+  <categories>
+    <category>Development</category>
+  </categories>
+  <keywords>
+    <keyword>git</keyword>
+    <keyword>repository</keyword>
+    <keyword>journal</keyword>
+    <keyword>decisions</keyword>
+  </keywords>
+  <content_rating type="oars-1.1"/>
+  <supports>
+    <control>pointing</control>
+    <control>keyboard</control>
+  </supports>
+  <requires>
+    <display_length compare="ge">800</display_length>
+  </requires>
+  <releases>
+    <release version="0.1.0" date="2026-12-06"/>
+  </releases>
+</component>
