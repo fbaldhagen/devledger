@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Version=1.5
+Name=DevLedger
+GenericName=Project and Git Workspace
+Comment=Explore Git history and keep engineering notes and decisions
+Exec=devledger
+Icon=dev.fbaldhagen.DevLedger
+Terminal=false
+Categories=Development;RevisionControl;
+Keywords=git;repository;projects;journal;decisions;notes;github;
+StartupNotify=true
+StartupWMClass=dev.fbaldhagen.DevLedger

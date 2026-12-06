@@ -15,7 +15,8 @@ edition = "2024"
 rust-version = "1.85"
 publish = false
 authors = ["Fredrik Baldhagen"]
-repository = ""
+license = "GPL-3.0-or-later"
+homepage = "https://fbaldhagen.dev"
 
 [workspace.dependencies]
 # Internal crates

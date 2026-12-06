@@ -8,13 +8,21 @@ use tokio::runtime::Handle;
 use crate::bridge::BackgroundRunner;
 use crate::window;
 
-/// Reverse-DNS application identifier. Replace with an identifier under a
-/// domain the project controls before the first public release.
-pub const APPLICATION_ID: &str = "org.devledger.DevLedger";
+/// Reverse-DNS application identifier, under a domain the author controls.
+///
+/// It is also the name of the desktop entry, the `AppStream` component and the
+/// icon in `packaging/`; a test in the binary crate keeps them in step. The
+/// data directories are named after the program, not this identifier, so
+/// changing it never moves anyone's database.
+pub const APPLICATION_ID: &str = "dev.fbaldhagen.DevLedger";
 
 /// Builds the GTK application and runs its main loop until the user quits.
 #[must_use]
 pub fn run(runtime: Handle, services: AppServices) -> ExitCode {
+    // Lets the window manager match the window to its desktop entry (the
+    // entry's StartupWMClass). This is GLib only, so it may run before GTK starts.
+    gtk4::glib::set_prgname(Some(APPLICATION_ID));
+
     let application = Application::builder()
         .application_id(APPLICATION_ID)
         .build();
@@ -29,6 +37,10 @@ pub fn run(runtime: Handle, services: AppServices) -> ExitCode {
 }
 
 fn register_actions(app: &Application) {
+    // GTK must be initialised first, which `Application::run` has done by the
+    // time it emits `startup`. The icon theme supplies the picture by name.
+    gtk4::Window::set_default_icon_name(APPLICATION_ID);
+
     let quit = gio::ActionEntry::builder("quit")
         .activate(|app: &Application, _, _| app.quit())
         .build();
