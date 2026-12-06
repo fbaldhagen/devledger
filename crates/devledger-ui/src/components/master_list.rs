@@ -63,6 +63,17 @@ impl<T: 'static> MasterList<T> {
     /// Creates the list. Register what "Try Again" does with
     /// [`connect_retry`](Self::connect_retry) once the owning view exists.
     pub fn new(config: MasterListConfig<T>) -> Rc<Self> {
+        Self::with_title_ellipsis(config, gtk::pango::EllipsizeMode::End)
+    }
+
+    /// Like [`new`](Self::new), choosing where a too-long title is cut.
+    ///
+    /// Names that share a long prefix (branches such as `feature/topic-1-…`)
+    /// stay distinguishable when the middle is elided instead of the end.
+    pub fn with_title_ellipsis(
+        config: MasterListConfig<T>,
+        title_ellipsis: gtk::pango::EllipsizeMode,
+    ) -> Rc<Self> {
         let store = gio::ListStore::new::<glib::BoxedAnyObject>();
 
         let query = Rc::new(RefCell::new(String::new()));
@@ -88,7 +99,7 @@ impl<T: 'static> MasterList<T> {
 
         let list_view = gtk::ListView::builder()
             .model(&selection)
-            .factory(&row_factory(config.row))
+            .factory(&row_factory(config.row, title_ellipsis))
             .build();
         let scroller = gtk::ScrolledWindow::builder()
             .child(&list_view)
@@ -276,16 +287,19 @@ impl<T: 'static> MasterList<T> {
     }
 }
 
-fn row_factory<T: 'static>(row: fn(&T) -> RowContent) -> gtk::SignalListItemFactory {
+fn row_factory<T: 'static>(
+    row: fn(&T) -> RowContent,
+    title_ellipsis: gtk::pango::EllipsizeMode,
+) -> gtk::SignalListItemFactory {
     let factory = gtk::SignalListItemFactory::new();
 
-    factory.connect_setup(|_, object| {
+    factory.connect_setup(move |_, object| {
         let Some(item) = object.downcast_ref::<gtk::ListItem>() else {
             return;
         };
         let title = gtk::Label::builder()
             .xalign(0.0)
-            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .ellipsize(title_ellipsis)
             .build();
         let subtitle = gtk::Label::builder()
             .xalign(0.0)

@@ -35,6 +35,93 @@ pub struct RowShapes {
     pub hidden_lanes: u16,
 }
 
+/// Horizontal space of one lane when there is room for it.
+pub const LANE_WIDTH: f64 = 14.0;
+/// Narrowest a lane is squeezed to before lanes are folded instead.
+pub const MIN_LANE_WIDTH: f64 = 7.0;
+/// Space kept left and right of the lanes.
+pub const GRAPH_PADDING: f64 = 10.0;
+/// Room for the "+N" mark that stands for folded lanes.
+pub const FOLD_MARK_WIDTH: f64 = 26.0;
+/// The graph column may use at most this share of the history column, so the
+/// subjects always keep most of the width.
+const GRAPH_SHARE: f64 = 0.3;
+/// ...but never less than this, so a narrow window still shows a few lanes.
+const MIN_GRAPH_BUDGET: f64 = 120.0;
+
+/// How wide the graph column is and how its lanes are spaced.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GraphMetrics {
+    /// Distance between neighbouring lanes.
+    pub lane_width: f64,
+    /// Lanes drawn separately; any beyond this are folded into the last one.
+    pub lane_cap: u16,
+    /// Width of the whole graph column, padding and fold mark included.
+    pub width: f64,
+}
+
+/// Chooses lane spacing and the lane cap for a history `widest` lanes wide in
+/// a column `available` pixels wide.
+///
+/// With room, lanes keep their full spacing. When the history is wider than
+/// the budget allows, lanes are first squeezed together (down to
+/// [`MIN_LANE_WIDTH`]) so that every branch stays visible; only if that still
+/// does not fit are the outermost lanes folded.
+#[must_use]
+pub fn graph_metrics(widest: u16, available: f64) -> GraphMetrics {
+    let lanes = widest.max(1);
+    let budget = (available.max(0.0) * GRAPH_SHARE).max(MIN_GRAPH_BUDGET);
+    let room = budget - 2.0 * GRAPH_PADDING;
+    let wanted = f64::from(lanes);
+
+    if wanted * LANE_WIDTH <= room {
+        return GraphMetrics {
+            lane_width: LANE_WIDTH,
+            lane_cap: lanes,
+            width: 2.0 * GRAPH_PADDING + wanted * LANE_WIDTH,
+        };
+    }
+    let squeezed = room / wanted;
+    if squeezed >= MIN_LANE_WIDTH {
+        return GraphMetrics {
+            lane_width: squeezed,
+            lane_cap: lanes,
+            width: 2.0 * GRAPH_PADDING + wanted * squeezed,
+        };
+    }
+    // `fit` is a small whole number (at least 1, and below `lanes`, a u16).
+    let fit = ((room - FOLD_MARK_WIDTH) / MIN_LANE_WIDTH).floor().max(1.0);
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let cap = (fit as u16).min(lanes);
+    GraphMetrics {
+        lane_width: MIN_LANE_WIDTH,
+        lane_cap: cap,
+        width: 2.0 * GRAPH_PADDING + f64::from(cap) * MIN_LANE_WIDTH + FOLD_MARK_WIDTH,
+    }
+}
+
+/// Radius of a commit dot: full size with roomy lanes, smaller when squeezed
+/// so neighbouring dots do not touch.
+#[must_use]
+pub fn node_radius(lane_width: f64) -> f64 {
+    (lane_width * 0.32).clamp(3.0, 4.5)
+}
+
+/// Row height used when the text is small; also the minimum.
+pub const MIN_ROW_HEIGHT: f64 = 26.0;
+/// Space kept above and below the text of a row.
+const ROW_TEXT_PADDING: f64 = 6.0;
+
+/// Height of a graph row for text that is `text_height` pixels tall.
+///
+/// Rows must be tall enough for the user's font size (a larger system font or
+/// text-scaling factor would otherwise clip), and every row has the same
+/// height so graph lines meet exactly at row borders.
+#[must_use]
+pub fn row_height(text_height: i32) -> f64 {
+    (f64::from(text_height.max(0)) + 2.0 * ROW_TEXT_PADDING).max(MIN_ROW_HEIGHT)
+}
+
 /// Turns a layout row into lines and a node, showing at most `lane_cap` lanes.
 ///
 /// Lanes at or beyond the cap are folded into the last visible lane, and the
@@ -128,6 +215,103 @@ mod tests {
             .cloned()
             .zip(graph.commits().iter().map(CommitSummary::is_merge))
             .collect()
+    }
+
+    #[test]
+    fn dots_shrink_with_the_lanes_but_stay_visible() {
+        assert_eq!(node_radius(LANE_WIDTH), 4.48);
+        assert_eq!(node_radius(MIN_LANE_WIDTH), 3.0);
+        assert_eq!(node_radius(100.0), 4.5);
+        assert_eq!(node_radius(0.0), 3.0);
+    }
+
+    #[test]
+    fn a_few_lanes_keep_their_full_spacing() {
+        let metrics = graph_metrics(3, 1000.0);
+        assert_eq!(metrics.lane_width, LANE_WIDTH);
+        assert_eq!(metrics.lane_cap, 3);
+        assert_eq!(metrics.width, 2.0 * GRAPH_PADDING + 3.0 * LANE_WIDTH);
+        assert!(metrics.lane_cap >= 3);
+    }
+
+    #[test]
+    fn a_wide_history_squeezes_lanes_before_folding_any() {
+        // 540 px column -> 162 px budget -> 142 px of lanes.
+        let metrics = graph_metrics(20, 540.0);
+        assert_eq!(metrics.lane_cap, 20, "every lane stays visible");
+        assert!(metrics.lane_width < LANE_WIDTH);
+        assert!(metrics.lane_width >= MIN_LANE_WIDTH);
+    }
+
+    #[test]
+    fn only_a_very_wide_history_folds_lanes() {
+        let metrics = graph_metrics(60, 540.0);
+        assert!(metrics.lane_cap < 60);
+        assert_eq!(metrics.lane_width, MIN_LANE_WIDTH);
+        // 142 px of lanes, 26 for the mark, 7 per lane: 16 lanes.
+        assert_eq!(metrics.lane_cap, 16);
+    }
+
+    #[test]
+    fn lanes_squeezed_to_exactly_the_minimum_are_still_all_shown() {
+        // 1000 px -> 300 px budget -> 280 px of lanes = 40 lanes at 7 px.
+        let metrics = graph_metrics(40, 1000.0);
+        assert_eq!(metrics.lane_cap, 40);
+        assert_eq!(metrics.lane_width, MIN_LANE_WIDTH);
+        let one_more = graph_metrics(41, 1000.0);
+        assert!(one_more.lane_cap < 41, "one lane more must fold");
+    }
+
+    #[test]
+    fn folding_makes_room_for_the_mark() {
+        // 16 lanes of 7 px, the mark, and the padding on both sides.
+        let metrics = graph_metrics(60, 540.0);
+        assert_eq!(
+            metrics.width,
+            2.0 * GRAPH_PADDING + 16.0 * MIN_LANE_WIDTH + FOLD_MARK_WIDTH
+        );
+    }
+
+    #[test]
+    fn the_graph_never_takes_more_than_its_share_of_the_column() {
+        for available in [300.0, 540.0, 800.0, 1400.0, 2500.0] {
+            let budget = (available * GRAPH_SHARE).max(MIN_GRAPH_BUDGET);
+            for widest in [0_u16, 1, 2, 5, 10, 17, 24, 40, 200, u16::MAX] {
+                let metrics = graph_metrics(widest, available);
+                assert!(
+                    metrics.width <= budget + 1e-9,
+                    "{widest} lanes in {available}px: {} > {budget}",
+                    metrics.width
+                );
+                assert!(metrics.lane_cap >= 1);
+                assert!(metrics.lane_cap <= widest.max(1));
+                assert!(metrics.lane_width >= MIN_LANE_WIDTH);
+                assert!(metrics.lane_width <= LANE_WIDTH);
+            }
+        }
+    }
+
+    #[test]
+    fn a_tiny_or_nonsense_column_still_gets_a_usable_graph() {
+        for available in [0.0, -50.0, 10.0] {
+            let metrics = graph_metrics(5, available);
+            assert!(metrics.lane_cap >= 1);
+            assert!(metrics.width > 0.0);
+        }
+    }
+
+    #[test]
+    fn rows_never_get_shorter_than_the_minimum() {
+        assert_eq!(row_height(0), MIN_ROW_HEIGHT);
+        assert_eq!(row_height(-5), MIN_ROW_HEIGHT);
+        assert_eq!(row_height(14), MIN_ROW_HEIGHT);
+    }
+
+    #[test]
+    fn rows_grow_with_larger_text() {
+        // 20 px of text plus 6 px above and below.
+        assert_eq!(row_height(20), 32.0);
+        assert!(row_height(40) > row_height(20));
     }
 
     #[test]
