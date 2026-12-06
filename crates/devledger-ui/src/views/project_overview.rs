@@ -1,0 +1,312 @@
+//! One project's overview, shown inside the project detail.
+//!
+//! The same three kinds of information as the global Overview, kept apart in
+//! the same way, but scoped to the project: its checkouts are read live (one
+//! Git process each), its notes, decisions and follow-ups come from DevLedger's
+//! own storage, and nothing is read in the background. The project's next
+//! actions have their own checklist panel just below, so they are only
+//! counted here.
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+use devledger_application::ApplicationResult;
+use devledger_application::overview::StoredOverview;
+use devledger_domain::common::Timestamp;
+use devledger_domain::projects::ProjectId;
+use devledger_domain::repositories::LocalCheckout;
+use gtk4 as gtk;
+use gtk4::prelude::*;
+
+use super::overview::{
+    Commits, Live, Navigate, OpenCheckout, attention_row_widget, clear, clickable, dim,
+    item_content, items_section, left, plain, titled_section,
+};
+use crate::bridge::TaskHandle;
+use crate::context::UiContext;
+use crate::errors::user_message;
+use crate::format;
+use crate::overview::{
+    self, ProjectSection, UPSTREAM_NOTE, project_empty_text, project_follow_ups_more,
+};
+
+/// Section titles are smaller here than on the full-page Overview: this pane
+/// is narrow and already has headings of its own.
+const HEADING: &str = "heading";
+
+/// What has arrived so far for the project on show.
+struct Data {
+    stored: StoredOverview,
+    live: Live,
+    commits: Commits,
+}
+
+/// The overview section of the project detail.
+pub struct ProjectOverviewPanel {
+    inner: Rc<Inner>,
+}
+
+struct Inner {
+    ctx: UiContext,
+    root: gtk::Box,
+    project: Cell<Option<ProjectId>>,
+    generation: Cell<u64>,
+    running: RefCell<Option<TaskHandle>>,
+    data: RefCell<Option<Data>>,
+    navigate: RefCell<Option<Navigate>>,
+    open_checkout: RefCell<Option<OpenCheckout>>,
+}
+
+impl ProjectOverviewPanel {
+    pub fn new(ctx: &UiContext) -> Self {
+        let root = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(16)
+            .build();
+        Self {
+            inner: Rc::new(Inner {
+                ctx: ctx.clone(),
+                root,
+                project: Cell::new(None),
+                generation: Cell::new(0),
+                running: RefCell::new(None),
+                data: RefCell::new(None),
+                navigate: RefCell::new(None),
+                open_checkout: RefCell::new(None),
+            }),
+        }
+    }
+
+    pub fn widget(&self) -> &gtk::Box {
+        &self.inner.root
+    }
+
+    /// Lets rows open the thing they are about.
+    pub fn connect(&self, navigate: Navigate, open_checkout: OpenCheckout) {
+        *self.inner.navigate.borrow_mut() = Some(navigate);
+        *self.inner.open_checkout.borrow_mut() = Some(open_checkout);
+    }
+
+    /// Shows `project`'s overview and reads its checkouts again. Whatever was
+    /// being read for the previous project is stopped.
+    pub fn show(&self, project: ProjectId) {
+        self.inner.show(project);
+    }
+
+    /// Empties the panel and stops any reading in progress.
+    pub fn clear(&self) {
+        self.inner.stop();
+        self.inner.project.set(None);
+        *self.inner.data.borrow_mut() = None;
+        clear(&self.inner.root);
+    }
+}
+
+impl Inner {
+    /// Makes anything still arriving obsolete.
+    fn stop(&self) {
+        self.generation.set(self.generation.get() + 1);
+        if let Some(task) = self.running.borrow_mut().take() {
+            task.abort();
+        }
+    }
+
+    fn show(self: &Rc<Self>, project: ProjectId) {
+        self.stop();
+        let generation = self.generation.get();
+        self.project.set(Some(project));
+        // Keep what is on screen while it is read again, unless it belongs to
+        // another project.
+        if self
+            .data
+            .borrow()
+            .as_ref()
+            .is_some_and(|data| data.stored.projects.first().map(|p| p.id) != Some(project))
+        {
+            *self.data.borrow_mut() = None;
+            clear(&self.root);
+        }
+
+        let this = Rc::clone(self);
+        self.ctx.call(
+            move |services| -> ApplicationResult<StoredOverview> {
+                services.overview.stored_for_project(project)
+            },
+            move |result| {
+                if this.generation.get() != generation {
+                    return;
+                }
+                match result {
+                    Ok(stored) => this.stored_arrived(stored, generation),
+                    Err(error) => {
+                        *this.data.borrow_mut() = None;
+                        clear(&this.root);
+                        this.root.append(&dim(&user_message(&error)));
+                    }
+                }
+            },
+        );
+    }
+
+    fn stored_arrived(self: &Rc<Self>, stored: StoredOverview, generation: u64) {
+        let checkouts = stored.checkouts.clone();
+        *self.data.borrow_mut() = Some(Data {
+            live: if checkouts.is_empty() {
+                Live::Done(Vec::new())
+            } else {
+                Live::Reading
+            },
+            commits: if checkouts.is_empty() {
+                Commits::Done(devledger_application::overview::RecentCommits::default())
+            } else {
+                Commits::Waiting
+            },
+            stored,
+        });
+        self.render();
+        if !checkouts.is_empty() {
+            self.read_live(checkouts, generation);
+        }
+    }
+
+    /// One Git reading per checkout of the project, then its recent commits.
+    fn read_live(self: &Rc<Self>, checkouts: Vec<LocalCheckout>, generation: u64) {
+        let Some(stored) = self.data.borrow().as_ref().map(|d| d.stored.clone()) else {
+            return;
+        };
+        let this = Rc::clone(self);
+        let handle = self.ctx.run(
+            move |services| async move {
+                let statuses = services.status.observe(&checkouts).await;
+                let commits = services.overview.recent_commits(&stored, &statuses).await;
+                (statuses, commits)
+            },
+            move |(statuses, commits)| {
+                if this.generation.get() != generation {
+                    return;
+                }
+                if let Some(data) = this.data.borrow_mut().as_mut() {
+                    data.live = Live::Done(statuses);
+                    data.commits = Commits::Done(commits);
+                }
+                this.render();
+            },
+        );
+        *self.running.borrow_mut() = Some(handle);
+    }
+
+    // ---------- drawing ----------
+
+    fn render(&self) {
+        clear(&self.root);
+        let data = self.data.borrow();
+        let Some(data) = data.as_ref() else { return };
+        let stored = &data.stored;
+        let time = format::timestamp;
+        let navigate = self.navigate.borrow().clone();
+
+        let top = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(2)
+            .build();
+        top.append(&left("Overview", &["title-4"]));
+        top.append(&dim(&overview::project_summary(stored)));
+        self.root.append(&top);
+
+        self.root.append(&self.local_section(data, &time));
+
+        let follow_ups = overview::follow_up_rows(stored, &time);
+        self.root.append(&items_section(
+            "Journal follow-ups",
+            "Stored here",
+            &follow_ups,
+            project_follow_ups_more,
+            project_empty_text(ProjectSection::FollowUps),
+            navigate.as_ref(),
+            HEADING,
+        ));
+        self.root.append(&items_section(
+            "Recent notes",
+            "Stored here · entries naming this project or one of its repositories",
+            &plain(overview::recent_note_rows(stored, &time)),
+            |_| None,
+            project_empty_text(ProjectSection::Notes),
+            navigate.as_ref(),
+            HEADING,
+        ));
+        self.root.append(&items_section(
+            "Recent decisions",
+            "Stored here",
+            &plain(overview::recent_decision_rows(stored, &time)),
+            |_| None,
+            project_empty_text(ProjectSection::Decisions),
+            navigate.as_ref(),
+            HEADING,
+        ));
+        self.root.append(&self.commits_section(data, &time));
+    }
+
+    fn local_section(&self, data: &Data, time: &dyn Fn(Timestamp) -> String) -> gtk::Box {
+        let stored = &data.stored;
+        let (caption, body) = match &data.live {
+            Live::Reading => (
+                "Live · reading repositories…".to_owned(),
+                vec![dim("Looking at each local checkout of this project.")],
+            ),
+            Live::Done(statuses) => {
+                let rows = overview::attention_rows(stored, statuses);
+                let mut body = vec![dim(&overview::project_local_summary(
+                    stored.checkouts.len(),
+                    &rows,
+                ))];
+                if !rows.is_empty() {
+                    body.push(dim(UPSTREAM_NOTE));
+                }
+                let open = self.open_checkout.borrow().clone();
+                body.extend(
+                    rows.iter()
+                        .map(|row| attention_row_widget(row, open.clone())),
+                );
+                (
+                    overview::project_live_label(stored.checkouts.len(), statuses, time),
+                    body,
+                )
+            }
+        };
+        let section = titled_section("Local repositories", &caption, false, HEADING);
+        for widget in body {
+            section.append(&widget);
+        }
+        section
+    }
+
+    fn commits_section(&self, data: &Data, time: &dyn Fn(Timestamp) -> String) -> gtk::Box {
+        let section = titled_section(
+            "Recent commits",
+            overview::project_commits_label(data.stored.checkouts.len()),
+            false,
+            HEADING,
+        );
+        let Commits::Done(result) = &data.commits else {
+            section.append(&dim("Waiting for the repositories to be read…"));
+            return section;
+        };
+        let rows = overview::commit_rows(&data.stored, &result.commits, time);
+        if rows.is_empty() {
+            section.append(&dim(project_empty_text(ProjectSection::Commits)));
+        }
+        let open = self.open_checkout.borrow().clone();
+        for row in rows {
+            let content = item_content(&row.subject, &row.detail);
+            let id = row.checkout;
+            let action = open
+                .clone()
+                .map(|open| Rc::new(move || open(id)) as Rc<dyn Fn()>);
+            section.append(&clickable(&content, action));
+        }
+        if let Some(note) = overview::commits_note(result) {
+            section.append(&dim(&note));
+        }
+        section
+    }
+}

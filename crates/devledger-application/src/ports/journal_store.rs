@@ -1,5 +1,6 @@
 use devledger_domain::common::Timestamp;
 use devledger_domain::journal::{EntryTitle, FollowUp, JournalEntry, JournalEntryId, Tag};
+use devledger_domain::projects::ProjectId;
 use devledger_domain::repositories::RepositoryId;
 
 use super::StoreResult;
@@ -68,4 +69,21 @@ pub trait JournalStore: Send + Sync {
     /// Entries whose follow-up is still open, most recently changed first,
     /// at most `limit`.
     fn list_open_follow_ups(&self, limit: usize) -> StoreResult<Vec<EntrySummary>>;
+
+    /// Like [`list_recent_entries`](Self::list_recent_entries), for the entries
+    /// that belong to `project`: those naming it, and those naming a
+    /// repository linked to it.
+    fn list_recent_entries_in_project(
+        &self,
+        project: ProjectId,
+        limit: usize,
+    ) -> StoreResult<Vec<EntrySummary>>;
+
+    /// Like [`list_open_follow_ups`](Self::list_open_follow_ups), for the
+    /// entries that belong to `project` (same meaning as above).
+    fn list_open_follow_ups_in_project(
+        &self,
+        project: ProjectId,
+        limit: usize,
+    ) -> StoreResult<Vec<EntrySummary>>;
 }

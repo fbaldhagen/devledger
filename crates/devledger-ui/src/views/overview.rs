@@ -27,8 +27,8 @@ use crate::overview::{
     self, AttentionRow, GithubLine, ItemRow, Shown, UPSTREAM_NOTE, actions_more, follow_ups_more,
 };
 
-type Navigate = Rc<dyn Fn(SearchTarget)>;
-type OpenCheckout = Rc<dyn Fn(LocalCheckoutId)>;
+pub(super) type Navigate = Rc<dyn Fn(SearchTarget)>;
+pub(super) type OpenCheckout = Rc<dyn Fn(LocalCheckoutId)>;
 
 /// What a reload produced from DevLedger's own storage.
 struct Loaded {
@@ -36,12 +36,12 @@ struct Loaded {
     signed_in: bool,
 }
 
-enum Live {
+pub(super) enum Live {
     Reading,
     Done(Vec<CheckoutStatus>),
 }
 
-enum Commits {
+pub(super) enum Commits {
     Waiting,
     Done(RecentCommits),
 }
@@ -316,37 +316,7 @@ impl Inner {
     }
 
     fn attention_row(&self, row: &AttentionRow) -> gtk::Widget {
-        let content = gtk::Box::builder()
-            .orientation(gtk::Orientation::Vertical)
-            .spacing(3)
-            .margin_top(6)
-            .margin_bottom(6)
-            .margin_start(8)
-            .margin_end(8)
-            .build();
-        content.append(&left(&row.title, &["heading"]));
-        let badges = gtk::FlowBox::builder()
-            .selection_mode(gtk::SelectionMode::None)
-            .column_spacing(12)
-            .max_children_per_line(8)
-            .homogeneous(false)
-            .build();
-        for badge in &row.badges {
-            badges.append(&left(&badge.text, &[severity_class(badge.severity)]));
-        }
-        content.append(&badges);
-        if !row.context.is_empty() {
-            content.append(&left(&row.context, &["dim-label", "caption"]));
-        }
-        if let Some(problem) = &row.problem {
-            content.append(&left(problem, &["dim-label", "caption"]));
-        }
-        let open = self.open_checkout.borrow().clone();
-        let id = row.checkout;
-        clickable(
-            &content,
-            open.map(|open| Rc::new(move || open(id)) as Rc<dyn Fn()>),
-        )
+        attention_row_widget(row, self.open_checkout.borrow().clone())
     }
 
     fn items_section<Id: 'static>(
@@ -356,25 +326,15 @@ impl Inner {
         shown: &Shown<ItemRow<Id>>,
         more: fn(Option<usize>) -> Option<String>,
     ) -> gtk::Box {
-        let section = section(title, caption, false);
-        if shown.rows.is_empty() {
-            section.append(&dim(empty_text(title)));
-            return section;
-        }
-        let navigate = self.navigate.borrow().clone();
-        for row in &shown.rows {
-            let content = item_content(&row.title, &row.detail);
-            let target = row.target;
-            let action = navigate
-                .clone()
-                .zip(target)
-                .map(|(go, target)| Rc::new(move || go(target)) as Rc<dyn Fn()>);
-            section.append(&clickable(&content, action));
-        }
-        if let Some(text) = more(shown.hidden) {
-            section.append(&dim(&text));
-        }
-        section
+        items_section(
+            title,
+            caption,
+            shown,
+            more,
+            empty_text(title),
+            self.navigate.borrow().as_ref(),
+            "title-3",
+        )
     }
 
     fn commits_section(&self, data: &Data, time: &dyn Fn(Timestamp) -> String) -> gtk::Box {
@@ -403,11 +363,75 @@ impl Inner {
     }
 }
 
+/// One checkout that needs attention; clicking it opens it in the Git Explorer.
+pub(super) fn attention_row_widget(row: &AttentionRow, open: Option<OpenCheckout>) -> gtk::Widget {
+    let content = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(3)
+        .margin_top(6)
+        .margin_bottom(6)
+        .margin_start(8)
+        .margin_end(8)
+        .build();
+    content.append(&left(&row.title, &["heading"]));
+    let badges = gtk::FlowBox::builder()
+        .selection_mode(gtk::SelectionMode::None)
+        .column_spacing(12)
+        .max_children_per_line(8)
+        .homogeneous(false)
+        .build();
+    for badge in &row.badges {
+        badges.append(&left(&badge.text, &[severity_class(badge.severity)]));
+    }
+    content.append(&badges);
+    if !row.context.is_empty() {
+        content.append(&left(&row.context, &["dim-label", "caption"]));
+    }
+    if let Some(problem) = &row.problem {
+        content.append(&left(problem, &["dim-label", "caption"]));
+    }
+    let id = row.checkout;
+    clickable(
+        &content,
+        open.map(|open| Rc::new(move || open(id)) as Rc<dyn Fn()>),
+    )
+}
+
+/// A titled list of rows that each open what they are about.
+pub(super) fn items_section<Id: 'static>(
+    title: &str,
+    caption: &str,
+    shown: &Shown<ItemRow<Id>>,
+    more: fn(Option<usize>) -> Option<String>,
+    empty: &str,
+    navigate: Option<&Navigate>,
+    title_class: &str,
+) -> gtk::Box {
+    let section = titled_section(title, caption, false, title_class);
+    if shown.rows.is_empty() {
+        section.append(&dim(empty));
+        return section;
+    }
+    for row in &shown.rows {
+        let content = item_content(&row.title, &row.detail);
+        let target = row.target;
+        let action = navigate
+            .cloned()
+            .zip(target)
+            .map(|(go, target)| Rc::new(move || go(target)) as Rc<dyn Fn()>);
+        section.append(&clickable(&content, action));
+    }
+    if let Some(text) = more(shown.hidden) {
+        section.append(&dim(&text));
+    }
+    section
+}
+
 fn stored_now(stored: &StoredOverview) -> Timestamp {
     stored.generated_at
 }
 
-fn plain<Id>(rows: Vec<ItemRow<Id>>) -> Shown<ItemRow<Id>> {
+pub(super) fn plain<Id>(rows: Vec<ItemRow<Id>>) -> Shown<ItemRow<Id>> {
     Shown { rows, hidden: None }
 }
 
@@ -426,7 +450,7 @@ fn github_section(line: &GithubLine) -> gtk::Box {
     section
 }
 
-fn severity_class(severity: Severity) -> &'static str {
+pub(super) fn severity_class(severity: Severity) -> &'static str {
     match severity {
         Severity::Problem => "error",
         Severity::Attention => "warning",
@@ -437,12 +461,22 @@ fn severity_class(severity: Severity) -> &'static str {
 // ---------- small widgets ----------
 
 /// A heading with a line saying what kind of information follows.
-fn section(title: &str, caption: &str, warn: bool) -> gtk::Box {
+pub(super) fn section(title: &str, caption: &str, warn: bool) -> gtk::Box {
+    titled_section(title, caption, warn, "title-3")
+}
+
+/// [`section`] with the heading's style chosen, for the smaller project pane.
+pub(super) fn titled_section(
+    title: &str,
+    caption: &str,
+    warn: bool,
+    title_class: &str,
+) -> gtk::Box {
     let section = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .spacing(6)
         .build();
-    section.append(&left(title, &["title-3"]));
+    section.append(&left(title, &[title_class]));
     let classes: &[&str] = if warn {
         &["caption", "warning"]
     } else {
@@ -452,7 +486,7 @@ fn section(title: &str, caption: &str, warn: bool) -> gtk::Box {
     section
 }
 
-fn left(text: &str, classes: &[&str]) -> gtk::Label {
+pub(super) fn left(text: &str, classes: &[&str]) -> gtk::Label {
     gtk::Label::builder()
         .label(text)
         .xalign(0.0)
@@ -461,11 +495,11 @@ fn left(text: &str, classes: &[&str]) -> gtk::Label {
         .build()
 }
 
-fn dim(text: &str) -> gtk::Widget {
+pub(super) fn dim(text: &str) -> gtk::Widget {
     left(text, &["dim-label"]).upcast()
 }
 
-fn item_content(title: &str, detail: &str) -> gtk::Box {
+pub(super) fn item_content(title: &str, detail: &str) -> gtk::Box {
     let content = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .spacing(2)
@@ -481,7 +515,7 @@ fn item_content(title: &str, detail: &str) -> gtk::Box {
 
 /// A flat button around `content`, or the content alone when there is
 /// nowhere to go.
-fn clickable(content: &gtk::Box, action: Option<Rc<dyn Fn()>>) -> gtk::Widget {
+pub(super) fn clickable(content: &gtk::Box, action: Option<Rc<dyn Fn()>>) -> gtk::Widget {
     let Some(action) = action else {
         return content.clone().upcast();
     };
@@ -493,7 +527,7 @@ fn clickable(content: &gtk::Box, action: Option<Rc<dyn Fn()>>) -> gtk::Widget {
     button.upcast()
 }
 
-fn clear(container: &gtk::Box) {
+pub(super) fn clear(container: &gtk::Box) {
     while let Some(child) = container.first_child() {
         container.remove(&child);
     }

@@ -278,33 +278,59 @@ impl DecisionStore for SqliteStore {
     }
 
     fn list_recent_decisions(&self, limit: usize) -> StoreResult<Vec<RecentDecision>> {
+        self.recent_decisions(None, limit)
+    }
+
+    fn list_recent_decisions_in_project(
+        &self,
+        project: ProjectId,
+        limit: usize,
+    ) -> StoreResult<Vec<RecentDecision>> {
+        self.recent_decisions(Some(project), limit)
+    }
+}
+
+impl SqliteStore {
+    /// The newest decisions, of one project when `project` is given.
+    fn recent_decisions(
+        &self,
+        project: Option<ProjectId>,
+        limit: usize,
+    ) -> StoreResult<Vec<RecentDecision>> {
         self.with_connection(|conn| {
             let mut statement = conn.prepare_cached(
                 "SELECT id, project_id, number, title, status, updated_at \
                  FROM architectural_decisions \
-                 ORDER BY updated_at DESC, id DESC LIMIT ?1",
+                 WHERE (?1 IS NULL OR project_id = ?1) \
+                 ORDER BY updated_at DESC, id DESC LIMIT ?2",
             )?;
-            let rows = statement.query_map([i64::try_from(limit).unwrap_or(i64::MAX)], |row| {
-                let number: i64 = row.get(2)?;
-                let title: String = row.get(3)?;
-                let status: String = row.get(4)?;
-                Ok(RecentDecision {
-                    summary: DecisionSummary {
-                        id: read_id(row, 0)?,
-                        project: read_id(row, 1)?,
-                        number: u32::try_from(number)
-                            .ok()
-                            .and_then(DecisionNumber::new)
-                            .ok_or(rusqlite::Error::IntegralValueOutOfRange(2, number))?,
-                        title: DecisionTitle::new(&title)
-                            .map_err(|e| conversion_failure(3, Type::Text, e))?,
-                        status: status
-                            .parse::<DecisionStatus>()
-                            .map_err(|e| conversion_failure(4, Type::Text, e))?,
-                    },
-                    updated_at: read_timestamp(row, 5)?,
-                })
-            })?;
+            let rows = statement.query_map(
+                params![
+                    opt_id_text(project),
+                    i64::try_from(limit).unwrap_or(i64::MAX)
+                ],
+                |row| {
+                    let number: i64 = row.get(2)?;
+                    let title: String = row.get(3)?;
+                    let status: String = row.get(4)?;
+                    Ok(RecentDecision {
+                        summary: DecisionSummary {
+                            id: read_id(row, 0)?,
+                            project: read_id(row, 1)?,
+                            number: u32::try_from(number)
+                                .ok()
+                                .and_then(DecisionNumber::new)
+                                .ok_or(rusqlite::Error::IntegralValueOutOfRange(2, number))?,
+                            title: DecisionTitle::new(&title)
+                                .map_err(|e| conversion_failure(3, Type::Text, e))?,
+                            status: status
+                                .parse::<DecisionStatus>()
+                                .map_err(|e| conversion_failure(4, Type::Text, e))?,
+                        },
+                        updated_at: read_timestamp(row, 5)?,
+                    })
+                },
+            )?;
             rows.collect()
         })
     }

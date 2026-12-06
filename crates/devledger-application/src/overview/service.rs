@@ -6,12 +6,12 @@ use std::sync::Arc;
 use devledger_domain::common::Timestamp;
 use devledger_domain::git::{CommitSummary, HeadState};
 use devledger_domain::next_actions::NextAction;
-use devledger_domain::projects::{Project, ProjectRepositoryLink};
+use devledger_domain::projects::{Project, ProjectId, ProjectRepositoryLink};
 use devledger_domain::repositories::{LocalCheckout, LocalCheckoutId, Provider, Repository};
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 
-use crate::error::ApplicationResult;
+use crate::error::{ApplicationError, ApplicationResult};
 use crate::history::HistoryService;
 use crate::ports::{
     ActionScope, ArchiveFilter, CheckoutStore, Clock, DecisionStore, EntrySummary,
@@ -153,6 +153,63 @@ impl OverviewService {
             follow_ups: self.journal.list_open_follow_ups(MAX_LIST + 1)?,
             recent_entries: self.journal.list_recent_entries(RECENT_LIST)?,
             recent_decisions: self.decisions.list_recent_decisions(RECENT_LIST)?,
+            sync: self.remote.load_sync_state(Provider::GitHub)?,
+        })
+    }
+
+    /// The stored part of one project's Overview, in the same shape as
+    /// [`stored`](Self::stored) so the same rules and wording apply.
+    ///
+    /// Only what belongs to the project is read: its own link rows, the
+    /// repositories and checkouts behind them, its open actions, the notes
+    /// that name it or one of its repositories, and its decisions. Archived
+    /// projects have an Overview too. Fails with `NotFound` if the project
+    /// does not exist. Synchronous SQLite work: run it off the GTK thread.
+    pub fn stored_for_project(&self, project: ProjectId) -> ApplicationResult<StoredOverview> {
+        let project = self
+            .projects
+            .get_project(project)?
+            .ok_or(ApplicationError::NotFound { entity: "project" })?;
+        let links = self.links.list_links_for_project(project.id)?;
+        let linked: HashSet<_> = links.iter().map(|link| link.repository_id).collect();
+        let repositories = self
+            .repositories
+            .list_repositories()?
+            .into_iter()
+            .filter(|repository| linked.contains(&repository.id))
+            .collect();
+        let checkouts = self
+            .checkouts
+            .list_checkouts()?
+            .into_iter()
+            .filter(|checkout| {
+                checkout
+                    .repository_id
+                    .is_some_and(|id| linked.contains(&id))
+            })
+            .collect();
+        let open_actions = self
+            .actions
+            .list_actions(ActionScope::Project(project.id))?
+            .into_iter()
+            .filter(|action| action.completed_at.is_none())
+            .collect();
+        Ok(StoredOverview {
+            generated_at: self.clock.now(),
+            follow_ups: self
+                .journal
+                .list_open_follow_ups_in_project(project.id, MAX_LIST + 1)?,
+            recent_entries: self
+                .journal
+                .list_recent_entries_in_project(project.id, RECENT_LIST)?,
+            recent_decisions: self
+                .decisions
+                .list_recent_decisions_in_project(project.id, RECENT_LIST)?,
+            projects: vec![project],
+            repositories,
+            checkouts,
+            links,
+            open_actions,
             sync: self.remote.load_sync_state(Provider::GitHub)?,
         })
     }
