@@ -610,3 +610,33 @@ fn recent_decisions_are_the_newest_changes_first_across_projects_without_their_t
     assert_eq!(store.list_recent_decisions(10).unwrap().len(), 3);
     assert!(store.list_recent_decisions(0).unwrap().is_empty());
 }
+
+#[test]
+fn a_projects_recent_decisions_are_only_its_own_newest_first() {
+    let store = store();
+    let (a, b) = (project(&store, "A"), project(&store, "B"));
+    add(&store, &a, "a old", 10);
+    add(&store, &b, "b newest", 50);
+    let newest_a = add(&store, &a, "a new", 30);
+
+    let recent = store.list_recent_decisions_in_project(a.id, 10).unwrap();
+
+    let titles: Vec<_> = recent.iter().map(|d| d.summary.title.as_str()).collect();
+    assert_eq!(titles, ["a new", "a old"]);
+    assert_eq!(recent[0].summary.id, newest_a.id);
+    assert_eq!(
+        store
+            .list_recent_decisions_in_project(a.id, 1)
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(
+        store
+            .list_recent_decisions_in_project(a.id, 0)
+            .unwrap()
+            .is_empty()
+    );
+    // The unscoped list is unchanged.
+    assert_eq!(store.list_recent_decisions(10).unwrap().len(), 3);
+}

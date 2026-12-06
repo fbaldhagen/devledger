@@ -956,6 +956,16 @@ impl GitFetch for FakeFetch {
 }
 
 impl InMemoryStore {
+    /// The repositories linked to `project`.
+    fn repositories_of(&self, project: ProjectId) -> Vec<RepositoryId> {
+        self.state()
+            .links
+            .iter()
+            .filter(|link| link.project_id == project)
+            .map(|link| link.repository_id)
+            .collect()
+    }
+
     /// Summaries of the entries `keep` accepts, newest change first, at most
     /// `limit` (the order the SQLite adapter promises).
     fn summaries(&self, limit: usize, keep: impl Fn(&JournalEntry) -> bool) -> Vec<EntrySummary> {
@@ -1091,6 +1101,26 @@ impl JournalStore for InMemoryStore {
 
     fn list_open_follow_ups(&self, limit: usize) -> StoreResult<Vec<EntrySummary>> {
         Ok(self.summaries(limit, |entry| entry.follow_up == FollowUp::Open))
+    }
+
+    fn list_recent_entries_in_project(
+        &self,
+        project: ProjectId,
+        limit: usize,
+    ) -> StoreResult<Vec<EntrySummary>> {
+        let linked = self.repositories_of(project);
+        Ok(self.summaries(limit, |entry| belongs_to(entry, project, &linked)))
+    }
+
+    fn list_open_follow_ups_in_project(
+        &self,
+        project: ProjectId,
+        limit: usize,
+    ) -> StoreResult<Vec<EntrySummary>> {
+        let linked = self.repositories_of(project);
+        Ok(self.summaries(limit, |entry| {
+            entry.follow_up == FollowUp::Open && belongs_to(entry, project, &linked)
+        }))
     }
 
     fn list_tags(&self) -> StoreResult<Vec<TagCount>> {
@@ -1245,6 +1275,17 @@ impl DecisionStore for InMemoryStore {
         Ok(found.into_iter().map(|(_, summary)| summary).collect())
     }
 
+    fn list_recent_decisions_in_project(
+        &self,
+        project: ProjectId,
+        limit: usize,
+    ) -> StoreResult<Vec<RecentDecision>> {
+        let mut found = self.list_recent_decisions(usize::MAX)?;
+        found.retain(|recent| recent.summary.project == project);
+        found.truncate(limit);
+        Ok(found)
+    }
+
     fn list_recent_decisions(&self, limit: usize) -> StoreResult<Vec<RecentDecision>> {
         let mut found: Vec<RecentDecision> = self
             .state()
@@ -1363,4 +1404,13 @@ impl NextActionStore for InMemoryStore {
     fn decision_project(&self, decision: DecisionId) -> StoreResult<Option<ProjectId>> {
         Ok(self.state().decisions.get(&decision).map(|d| d.project))
     }
+}
+
+/// Whether an entry belongs to `project`: it names the project, or names a
+/// repository that is linked to it (the rule the SQLite adapter applies).
+fn belongs_to(entry: &JournalEntry, project: ProjectId, linked: &[RepositoryId]) -> bool {
+    entry.project == Some(project)
+        || entry
+            .repository
+            .is_some_and(|repository| linked.contains(&repository))
 }

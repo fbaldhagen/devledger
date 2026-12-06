@@ -554,3 +554,269 @@ async fn commits_with_the_same_time_come_in_a_fixed_order() {
     let ids: Vec<_> = result.commits.iter().map(|c| c.commit.id.clone()).collect();
     assert_eq!(ids, vec![commit_id(1), commit_id(2)]);
 }
+
+// ---- one project's stored overview ----------------------------------------
+
+fn note_in(
+    w: &World,
+    title: &str,
+    follow_up: FollowUp,
+    changed: i64,
+    project: Option<&Project>,
+    repository: Option<&Repository>,
+) {
+    let entry = JournalEntry::create(
+        &EntryInput {
+            title: title.to_owned(),
+            follow_up,
+            project: project.map(|p| p.id),
+            repository: repository.map(|r| r.id),
+            ..EntryInput::default()
+        },
+        at(changed),
+    )
+    .unwrap();
+    w.store.insert_entry(&entry).unwrap();
+}
+
+fn decision_in(w: &World, project: &Project, title: &str, number: u32, changed: i64) {
+    use crate::ports::DecisionStore;
+    use devledger_domain::decisions::{Decision, DecisionInput, DecisionNumber};
+    let decision = Decision::create(
+        &DecisionInput {
+            title: title.to_owned(),
+            project: Some(project.id),
+            ..DecisionInput::default()
+        },
+        DecisionNumber::new(number).unwrap(),
+        at(changed),
+    )
+    .unwrap();
+    w.store.insert_decision(&decision).unwrap();
+}
+
+fn titles(entries: &[crate::ports::EntrySummary]) -> Vec<&str> {
+    entries.iter().map(|e| e.title.as_str()).collect()
+}
+
+#[test]
+fn a_missing_project_has_no_overview() {
+    let w = world();
+    let ghost = Project::new(ProjectName::new("Ghost").unwrap(), "", at(1));
+    assert!(matches!(
+        w.service.stored_for_project(ghost.id),
+        Err(crate::error::ApplicationError::NotFound { entity: "project" })
+    ));
+}
+
+#[test]
+fn a_project_overview_holds_only_its_own_repositories_and_checkouts() {
+    let w = world();
+    let (mine, other) = (project(&w, "Mine"), project(&w, "Other"));
+    let (in_mine, in_other, alone) = (
+        repository(&w, "in-mine"),
+        repository(&w, "in-other"),
+        repository(&w, "alone"),
+    );
+    link(&w, &mine, &in_mine);
+    link(&w, &other, &in_other);
+    let kept = checkout(&w, "/a", Some(&in_mine));
+    checkout(&w, "/b", Some(&in_other));
+    checkout(&w, "/c", Some(&alone));
+    checkout(&w, "/d", None);
+
+    let stored = w.service.stored_for_project(mine.id).unwrap();
+
+    assert_eq!(stored.projects, vec![mine.clone()]);
+    assert_eq!(stored.repositories, vec![in_mine.clone()]);
+    assert_eq!(
+        stored.checkouts.iter().map(|c| c.id).collect::<Vec<_>>(),
+        vec![kept.id]
+    );
+    assert_eq!(stored.links.len(), 1);
+    assert_eq!(stored.links[0].project_id, mine.id);
+}
+
+#[test]
+fn two_checkouts_of_one_linked_repository_both_belong_to_the_project() {
+    let w = world();
+    let p = project(&w, "P");
+    let r = repository(&w, "r");
+    link(&w, &p, &r);
+    checkout(&w, "/one", Some(&r));
+    checkout(&w, "/two", Some(&r));
+    assert_eq!(
+        w.service.stored_for_project(p.id).unwrap().checkouts.len(),
+        2
+    );
+}
+
+#[test]
+fn an_archived_project_still_has_an_overview() {
+    let w = world();
+    let mut p = project(&w, "Old");
+    p.archived_at = Some(at(2));
+    w.store.update_project(&p).unwrap();
+    let r = repository(&w, "r");
+    link(&w, &p, &r);
+    checkout(&w, "/x", Some(&r));
+    let stored = w.service.stored_for_project(p.id).unwrap();
+    assert_eq!(stored.checkouts.len(), 1);
+    assert_eq!(stored.links.len(), 1);
+}
+
+#[test]
+fn a_projects_open_actions_are_its_own_and_open_only() {
+    let w = world();
+    let (mine, other) = (project(&w, "Mine"), project(&w, "Other"));
+    let make = |title: &str, project: &Project, status| {
+        w.actions
+            .create(&NextActionInput {
+                title: title.to_owned(),
+                project: Some(project.id),
+                status,
+                ..NextActionInput::default()
+            })
+            .unwrap()
+    };
+    let open = make("Mine, open", &mine, ActionStatus::Open);
+    make("Mine, done", &mine, ActionStatus::Done);
+    make("Theirs", &other, ActionStatus::Open);
+    w.actions
+        .create(&NextActionInput {
+            title: "Belongs to nobody".to_owned(),
+            ..NextActionInput::default()
+        })
+        .unwrap();
+
+    let listed = w.service.stored_for_project(mine.id).unwrap().open_actions;
+
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].id, open.id);
+}
+
+#[test]
+fn notes_belong_to_a_project_by_naming_it_or_one_of_its_repositories() {
+    let w = world();
+    let (mine, other) = (project(&w, "Mine"), project(&w, "Other"));
+    let (linked, foreign, loose) = (
+        repository(&w, "linked"),
+        repository(&w, "foreign"),
+        repository(&w, "loose"),
+    );
+    link(&w, &mine, &linked);
+    link(&w, &other, &foreign);
+    note_in(&w, "names project", FollowUp::None, 10, Some(&mine), None);
+    note_in(
+        &w,
+        "names linked repo",
+        FollowUp::None,
+        11,
+        None,
+        Some(&linked),
+    );
+    note_in(&w, "other project", FollowUp::None, 12, Some(&other), None);
+    note_in(&w, "foreign repo", FollowUp::None, 13, None, Some(&foreign));
+    note_in(&w, "unlinked repo", FollowUp::None, 14, None, Some(&loose));
+    note_in(&w, "nothing", FollowUp::None, 15, None, None);
+
+    let stored = w.service.stored_for_project(mine.id).unwrap();
+
+    // Newest change first.
+    assert_eq!(
+        titles(&stored.recent_entries),
+        ["names linked repo", "names project"]
+    );
+}
+
+#[test]
+fn a_note_naming_this_project_and_a_foreign_repository_still_belongs_here() {
+    let w = world();
+    let (mine, other) = (project(&w, "Mine"), project(&w, "Other"));
+    let foreign = repository(&w, "foreign");
+    link(&w, &other, &foreign);
+    note_in(&w, "both", FollowUp::None, 10, Some(&mine), Some(&foreign));
+    let stored = w.service.stored_for_project(mine.id).unwrap();
+    assert_eq!(titles(&stored.recent_entries), ["both"]);
+}
+
+#[test]
+fn a_projects_follow_ups_are_its_open_ones_read_one_past_the_list() {
+    let w = world();
+    let (mine, other) = (project(&w, "Mine"), project(&w, "Other"));
+    let linked = repository(&w, "linked");
+    link(&w, &mine, &linked);
+    note_in(&w, "settled", FollowUp::Done, 5, Some(&mine), None);
+    note_in(&w, "plain", FollowUp::None, 6, Some(&mine), None);
+    note_in(&w, "theirs", FollowUp::Open, 7, Some(&other), None);
+    note_in(&w, "via repo", FollowUp::Open, 8, None, Some(&linked));
+    for n in 0..=i64::try_from(MAX_LIST).unwrap() {
+        note_in(
+            &w,
+            &format!("open {n}"),
+            FollowUp::Open,
+            100 + n,
+            Some(&mine),
+            None,
+        );
+    }
+
+    let listed = w.service.stored_for_project(mine.id).unwrap().follow_ups;
+
+    assert_eq!(listed.len(), MAX_LIST + 1);
+    assert!(listed.iter().all(|e| e.follow_up == FollowUp::Open));
+    assert!(titles(&listed).iter().all(|t| *t != "theirs"));
+    // Newest first, so the cut falls on the oldest.
+    assert_eq!(listed[0].title.as_str(), format!("open {MAX_LIST}"));
+}
+
+#[test]
+fn a_projects_decisions_are_its_own_newest_first_and_bounded() {
+    let w = world();
+    let (mine, other) = (project(&w, "Mine"), project(&w, "Other"));
+    for n in 1..=7_u32 {
+        decision_in(&w, &mine, &format!("mine {n}"), n, 10 + i64::from(n));
+    }
+    decision_in(&w, &other, "theirs", 1, 500);
+
+    let listed = w
+        .service
+        .stored_for_project(mine.id)
+        .unwrap()
+        .recent_decisions;
+
+    assert_eq!(listed.len(), RECENT_LIST);
+    assert!(listed.iter().all(|d| d.summary.project == mine.id));
+    assert_eq!(listed[0].summary.title.as_str(), "mine 7");
+}
+
+#[test]
+fn the_global_overview_is_unchanged_by_project_scoping() {
+    let w = world();
+    let (mine, other) = (project(&w, "Mine"), project(&w, "Other"));
+    note_in(&w, "a", FollowUp::Open, 10, Some(&mine), None);
+    note_in(&w, "b", FollowUp::Open, 11, Some(&other), None);
+    assert_eq!(w.service.stored().unwrap().follow_ups.len(), 2);
+}
+
+#[test]
+fn recent_commits_of_a_project_come_only_from_its_checkouts() {
+    let w = world();
+    let (mine, other) = (project(&w, "Mine"), project(&w, "Other"));
+    let (r1, r2) = (repository(&w, "r1"), repository(&w, "r2"));
+    link(&w, &mine, &r1);
+    link(&w, &other, &r2);
+    let (c1, c2) = (
+        checkout(&w, "/one", Some(&r1)),
+        checkout(&w, "/two", Some(&r2)),
+    );
+    let stored = w.service.stored_for_project(mine.id).unwrap();
+    let statuses = vec![
+        status(&c1, observe(snapshot())),
+        status(&c2, observe(snapshot())),
+    ];
+    // A reading of a checkout outside the project is never asked for history.
+    let sources = commit_sources(&stored, &statuses);
+    assert_eq!(sources.len(), 1);
+    assert_eq!(sources[0].0, c1.id);
+}

@@ -8,6 +8,7 @@ use devledger_application::ports::{
 use devledger_domain::journal::{
     BranchRef, CommitRef, EntryTitle, FollowUp, JournalEntry, JournalEntryId, Tag,
 };
+use devledger_domain::projects::ProjectId;
 use devledger_domain::repositories::RepositoryId;
 use rusqlite::types::Type;
 use rusqlite::{Connection, OptionalExtension as _, Row, params};
@@ -255,6 +256,22 @@ impl JournalStore for SqliteStore {
         })
     }
 
+    fn list_recent_entries_in_project(
+        &self,
+        project: ProjectId,
+        limit: usize,
+    ) -> StoreResult<Vec<EntrySummary>> {
+        self.in_project(project, limit, false)
+    }
+
+    fn list_open_follow_ups_in_project(
+        &self,
+        project: ProjectId,
+        limit: usize,
+    ) -> StoreResult<Vec<EntrySummary>> {
+        self.in_project(project, limit, true)
+    }
+
     fn list_tags(&self) -> StoreResult<Vec<TagCount>> {
         self.with_connection(|conn| {
             let mut statement = conn.prepare_cached(
@@ -267,6 +284,33 @@ impl JournalStore for SqliteStore {
                     entries: row.get(1)?,
                 })
             })?;
+            rows.collect()
+        })
+    }
+}
+
+impl SqliteStore {
+    /// Entries that name `project`, or a repository linked to it; only the
+    /// open follow-ups when `only_open`. Bodies are never read.
+    fn in_project(
+        &self,
+        project: ProjectId,
+        limit: usize,
+        only_open: bool,
+    ) -> StoreResult<Vec<EntrySummary>> {
+        self.with_connection(|conn| {
+            let mut statement = conn.prepare_cached(
+                "SELECT id, title, follow_up, updated_at FROM journal_entries \
+                 WHERE (project_id = ?1 \
+                        OR repository_id IN \
+                           (SELECT repository_id FROM project_repositories WHERE project_id = ?1)) \
+                   AND (?2 = 0 OR follow_up = 'open') \
+                 ORDER BY updated_at DESC, id DESC LIMIT ?3",
+            )?;
+            let rows = statement.query_map(
+                params![id_text(project), i64::from(only_open), sql_limit(limit)],
+                entry_summary,
+            )?;
             rows.collect()
         })
     }

@@ -64,4 +64,12 @@ pub trait DecisionStore: Send + Sync {
     /// The decisions changed most recently, newest first, at most `limit`.
     /// The five texts are never read.
     fn list_recent_decisions(&self, limit: usize) -> StoreResult<Vec<RecentDecision>>;
+
+    /// Like [`list_recent_decisions`](Self::list_recent_decisions), for one
+    /// project's decisions only.
+    fn list_recent_decisions_in_project(
+        &self,
+        project: ProjectId,
+        limit: usize,
+    ) -> StoreResult<Vec<RecentDecision>>;
 }

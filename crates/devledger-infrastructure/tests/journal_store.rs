@@ -572,3 +572,166 @@ fn the_lists_never_read_a_body_and_follow_edits() {
     assert_eq!(titles(&store.list_open_follow_ups(5).unwrap()), ["big"]);
     assert_eq!(store.list_recent_entries(5).unwrap()[0].updated_at, at(6));
 }
+
+// ---- the lists of one project ------------------------------------------------
+
+fn named_repository(store: &SqliteStore, name: &str) -> Repository {
+    let repository = Repository::new_local(RepositoryName::new(name).unwrap(), "", at(1));
+    store.insert_repository(&repository).unwrap();
+    repository
+}
+
+fn link_to(store: &SqliteStore, project: &Project, repository: &Repository) {
+    use devledger_application::ports::ProjectLinkStore;
+    use devledger_domain::projects::ProjectRepositoryLink;
+    store
+        .insert_link(&ProjectRepositoryLink {
+            project_id: project.id,
+            repository_id: repository.id,
+            role: None,
+            position: 0,
+        })
+        .unwrap();
+}
+
+fn placed(
+    title: &str,
+    follow_up: FollowUp,
+    changed: i64,
+    project: Option<&Project>,
+    repository: Option<&Repository>,
+) -> JournalEntry {
+    let mut input = with_follow_up(title, follow_up, changed).to_input();
+    input.project = project.map(|p| p.id);
+    input.repository = repository.map(|r| r.id);
+    JournalEntry::create(&input, at(changed)).unwrap()
+}
+
+#[test]
+fn a_projects_notes_are_those_naming_it_or_a_repository_linked_to_it() {
+    let store = store();
+    let mine = project(&store);
+    let other = Project::new(ProjectName::new("Gemini").unwrap(), "", at(1));
+    store.insert_project(&other).unwrap();
+    let (linked, foreign, loose) = (
+        named_repository(&store, "linked"),
+        named_repository(&store, "foreign"),
+        named_repository(&store, "loose"),
+    );
+    link_to(&store, &mine, &linked);
+    link_to(&store, &other, &foreign);
+    for e in [
+        placed("names project", FollowUp::None, 10, Some(&mine), None),
+        placed("names linked", FollowUp::None, 11, None, Some(&linked)),
+        placed("other project", FollowUp::None, 12, Some(&other), None),
+        placed("foreign", FollowUp::None, 13, None, Some(&foreign)),
+        placed("loose", FollowUp::None, 14, None, Some(&loose)),
+        placed("nothing", FollowUp::None, 15, None, None),
+    ] {
+        store.insert_entry(&e).unwrap();
+    }
+
+    let found = store.list_recent_entries_in_project(mine.id, 10).unwrap();
+
+    assert_eq!(titles(&found), ["names linked", "names project"]);
+    assert_eq!(
+        titles(&store.list_recent_entries_in_project(mine.id, 1).unwrap()),
+        ["names linked"]
+    );
+    assert!(
+        store
+            .list_recent_entries_in_project(mine.id, 0)
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn a_repository_linked_to_two_projects_serves_both_without_duplicates() {
+    let store = store();
+    let (a, b) = (project(&store), {
+        let p = Project::new(ProjectName::new("Gemini").unwrap(), "", at(1));
+        store.insert_project(&p).unwrap();
+        p
+    });
+    let shared = named_repository(&store, "shared");
+    link_to(&store, &a, &shared);
+    link_to(&store, &b, &shared);
+    store
+        .insert_entry(&placed(
+            "shared note",
+            FollowUp::None,
+            10,
+            Some(&a),
+            Some(&shared),
+        ))
+        .unwrap();
+
+    assert_eq!(
+        store
+            .list_recent_entries_in_project(a.id, 10)
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        store
+            .list_recent_entries_in_project(b.id, 10)
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn a_projects_follow_ups_are_only_its_open_ones() {
+    let store = store();
+    let mine = project(&store);
+    let linked = named_repository(&store, "linked");
+    link_to(&store, &mine, &linked);
+    for e in [
+        placed("open old", FollowUp::Open, 10, Some(&mine), None),
+        placed("settled", FollowUp::Done, 20, Some(&mine), None),
+        placed("plain", FollowUp::None, 30, Some(&mine), None),
+        placed("open via repo", FollowUp::Open, 40, None, Some(&linked)),
+        placed("open elsewhere", FollowUp::Open, 50, None, None),
+    ] {
+        store.insert_entry(&e).unwrap();
+    }
+
+    let open = store.list_open_follow_ups_in_project(mine.id, 10).unwrap();
+
+    assert_eq!(titles(&open), ["open via repo", "open old"]);
+    assert_eq!(
+        titles(&store.list_open_follow_ups_in_project(mine.id, 1).unwrap()),
+        ["open via repo"]
+    );
+}
+
+#[test]
+fn unlinking_a_repository_takes_its_notes_out_of_the_projects_list() {
+    use devledger_application::ports::ProjectLinkStore;
+    let store = store();
+    let mine = project(&store);
+    let linked = named_repository(&store, "linked");
+    link_to(&store, &mine, &linked);
+    store
+        .insert_entry(&placed("via repo", FollowUp::None, 10, None, Some(&linked)))
+        .unwrap();
+    assert_eq!(
+        store
+            .list_recent_entries_in_project(mine.id, 5)
+            .unwrap()
+            .len(),
+        1
+    );
+
+    store.delete_link(mine.id, linked.id).unwrap();
+
+    assert!(
+        store
+            .list_recent_entries_in_project(mine.id, 5)
+            .unwrap()
+            .is_empty()
+    );
+}
