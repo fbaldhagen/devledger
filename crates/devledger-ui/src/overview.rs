@@ -485,6 +485,97 @@ pub fn follow_ups_more(hidden: Option<usize>) -> Option<String> {
     })
 }
 
+// ---- one project ------------------------------------------------------------
+
+/// The line above a project's checkouts. A project with no checkout says so
+/// instead of claiming that no repository is registered at all.
+#[must_use]
+pub fn project_local_summary(checkouts: usize, rows: &[AttentionRow]) -> String {
+    if checkouts == 0 {
+        return "None of this project's repositories has a local checkout.".to_owned();
+    }
+    attention_summary(checkouts, rows)
+}
+
+/// The caption over a project's checkouts. With no checkout nothing is read,
+/// and the caption says so instead of "not read yet".
+#[must_use]
+pub fn project_live_label(
+    checkouts: usize,
+    statuses: &[CheckoutStatus],
+    time: Clock<'_>,
+) -> String {
+    if checkouts == 0 {
+        "Live · nothing to read".to_owned()
+    } else {
+        live_label(statuses, time)
+    }
+}
+
+/// The caption over a project's recent commits.
+#[must_use]
+pub fn project_commits_label(checkouts: usize) -> &'static str {
+    if checkouts == 0 {
+        "Live · nothing to read"
+    } else {
+        "Live · read from this project's local checkouts"
+    }
+}
+
+/// Where a project stands in one line: its open next actions and open
+/// follow-ups. The follow-up list is read one past [`MAX_LIST`], so a full
+/// list is reported as "more than" rather than as a count that is too small.
+#[must_use]
+pub fn project_summary(stored: &StoredOverview) -> String {
+    let actions = u32::try_from(stored.open_actions.len()).unwrap_or(u32::MAX);
+    let mut parts = Vec::new();
+    if actions > 0 {
+        parts.push(count(actions, "open next action"));
+    }
+    match stored.follow_ups.len() {
+        0 => {}
+        n if n > MAX_LIST => parts.push(format!("more than {MAX_LIST} open follow-ups")),
+        n => parts.push(count(
+            u32::try_from(n).unwrap_or(u32::MAX),
+            "open follow-up",
+        )),
+    }
+    if parts.is_empty() {
+        "No open next actions or follow-ups.".to_owned()
+    } else {
+        parts.join(" · ")
+    }
+}
+
+/// What a project's empty lists say.
+#[must_use]
+pub fn project_empty_text(section: ProjectSection) -> &'static str {
+    match section {
+        ProjectSection::FollowUps => "No open follow-ups for this project.",
+        ProjectSection::Notes => "No journal entries for this project yet.",
+        ProjectSection::Decisions => "No decisions recorded for this project yet.",
+        ProjectSection::Commits => "No commits found in this project's local checkouts.",
+    }
+}
+
+/// The lists a project's overview shows besides its checkouts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProjectSection {
+    FollowUps,
+    Notes,
+    Decisions,
+    Commits,
+}
+
+/// Said under a project's follow-ups when the list was cut.
+#[must_use]
+pub fn project_follow_ups_more(hidden: Option<usize>) -> Option<String> {
+    hidden.map(|_| {
+        "This project has more open follow-ups. Filter the Journal by follow-up to see them all."
+            .to_owned()
+    })
+}
+
 /// Nothing stored and nothing registered: there is nothing to summarise.
 #[must_use]
 pub fn is_blank(stored: &StoredOverview) -> bool {
@@ -569,6 +660,90 @@ mod tests {
 
     fn checkout(path: &str) -> LocalCheckout {
         LocalCheckout::new(path, at(1)).unwrap()
+    }
+
+    // ---- one project ----
+
+    #[test]
+    fn a_project_without_checkouts_says_so_rather_than_claiming_none_exist() {
+        assert_eq!(
+            project_local_summary(0, &[]),
+            "None of this project's repositories has a local checkout."
+        );
+        assert_eq!(
+            project_local_summary(2, &[]),
+            "Nothing needs attention in 2 checkouts."
+        );
+    }
+
+    #[test]
+    fn the_project_summary_counts_actions_and_follow_ups_separately() {
+        let mut s = stored();
+        assert_eq!(project_summary(&s), "No open next actions or follow-ups.");
+
+        let action = |title: &str| {
+            devledger_domain::next_actions::NextAction::create(
+                &NextActionInput {
+                    title: title.to_owned(),
+                    ..NextActionInput::default()
+                },
+                at(1),
+            )
+            .unwrap()
+        };
+        s.open_actions = vec![action("one")];
+        assert_eq!(project_summary(&s), "1 open next action");
+
+        s.follow_ups = vec![summary("a", 1)];
+        assert_eq!(project_summary(&s), "1 open next action · 1 open follow-up");
+
+        s.open_actions.clear();
+        s.follow_ups = (0..3).map(|n| summary("x", n)).collect();
+        assert_eq!(project_summary(&s), "3 open follow-ups");
+    }
+
+    #[test]
+    fn a_full_follow_up_list_is_reported_as_more_than_the_page_shows() {
+        let mut s = stored();
+        s.follow_ups = (0..=i64::try_from(MAX_LIST).unwrap())
+            .map(|n| summary("x", n))
+            .collect();
+        assert_eq!(
+            project_summary(&s),
+            format!("more than {MAX_LIST} open follow-ups")
+        );
+        // Exactly MAX_LIST is a count, not "more than".
+        s.follow_ups.pop();
+        assert_eq!(project_summary(&s), format!("{MAX_LIST} open follow-ups"));
+    }
+
+    #[test]
+    fn each_project_list_has_its_own_empty_text() {
+        let all = [
+            ProjectSection::FollowUps,
+            ProjectSection::Notes,
+            ProjectSection::Decisions,
+            ProjectSection::Commits,
+        ];
+        let texts: BTreeSet<&str> = all.into_iter().map(project_empty_text).collect();
+        assert_eq!(texts.len(), all.len());
+        assert!(texts.iter().all(|t| t.contains("project")));
+        assert!(project_follow_ups_more(None).is_none());
+        assert!(
+            project_follow_ups_more(Some(1))
+                .unwrap()
+                .contains("This project")
+        );
+    }
+
+    #[test]
+    fn captions_do_not_claim_a_reading_when_a_project_has_no_checkouts() {
+        let c = checkout("/c");
+        let statuses = [reading(&c, snapshot())];
+        assert_eq!(project_live_label(0, &[], &time), "Live · nothing to read");
+        assert_eq!(project_commits_label(0), "Live · nothing to read");
+        assert_eq!(project_live_label(1, &statuses, &time), "Live · read T50");
+        assert!(project_commits_label(1).contains("checkouts"));
     }
 
     // ---- names ----

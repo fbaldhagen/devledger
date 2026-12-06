@@ -10,7 +10,11 @@ use devledger_domain::repositories::Repository;
 use gtk4 as gtk;
 use gtk4::prelude::*;
 
-use super::{NextActionsPanel, PanelContext, clear_list, heading, parent_window, remote_summary};
+use super::overview::{Navigate, OpenCheckout};
+use super::{
+    NextActionsPanel, PanelContext, ProjectOverviewPanel, clear_list, heading, parent_window,
+    remote_summary,
+};
 use crate::components::{
     FieldSpec, FormSpec, MasterList, MasterListConfig, RowContent, present_form, status_page,
 };
@@ -96,6 +100,11 @@ impl ProjectsView {
     }
 
     /// Loads fresh data from the database.
+    /// Lets the project overview open notes, decisions and checkouts.
+    pub fn connect_overview(&self, navigate: Navigate, open_checkout: OpenCheckout) {
+        self.inner.pane.overview.connect(navigate, open_checkout);
+    }
+
     pub fn reload(&self) {
         self.inner.reload();
     }
@@ -240,6 +249,7 @@ impl Inner {
         self.selected.set(None);
         self.current.borrow_mut().take();
         self.detail_generation.set(self.detail_generation.get() + 1);
+        self.pane.overview.clear();
         self.pane.root.set_visible_child_name(NO_SELECTION);
     }
 
@@ -299,6 +309,7 @@ impl Inner {
         pane.links_frame.set_visible(has_links);
         pane.no_links.set_visible(!has_links);
 
+        pane.overview.show(project.id);
         pane.actions.show(PanelContext {
             scope: ActionScope::Project(project.id),
             links: NextActionInput {
@@ -585,6 +596,7 @@ struct DetailPane {
     links: gtk::ListBox,
     links_frame: gtk::Frame,
     no_links: gtk::Label,
+    overview: ProjectOverviewPanel,
     actions: NextActionsPanel,
 }
 
@@ -655,6 +667,9 @@ impl DetailPane {
         content.append(&no_links);
         content.append(&links_frame);
         content.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+        let overview = ProjectOverviewPanel::new(ctx);
+        content.append(overview.widget());
+        content.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
         let actions = NextActionsPanel::new(ctx);
         content.append(actions.widget());
 
@@ -686,6 +701,7 @@ impl DetailPane {
             links,
             links_frame,
             no_links,
+            overview,
             actions,
         }
     }

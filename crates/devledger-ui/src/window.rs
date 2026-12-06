@@ -144,6 +144,7 @@ pub fn build(
         ctx.banner(),
     );
     journal.connect_navigate(Rc::clone(&navigate));
+    projects.connect_overview(Rc::clone(&navigate), Rc::clone(&open_in_explorer));
     overview.connect(Rc::clone(&navigate), open_in_explorer);
     explorer.connect_notes(
         Rc::clone(&navigate_to_entry(&navigate)),
