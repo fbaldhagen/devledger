@@ -76,14 +76,19 @@ struct Inner {
 impl ExplorerView {
     #[allow(clippy::too_many_lines)] // constructing a widget tree is a flat list of builders
     pub fn new(ctx: &UiContext) -> Self {
-        let sidebar = MasterList::new(MasterListConfig {
-            row: sidebar_row,
-            search_text: sidebar_search,
-            search_placeholder: "Filter branches and tags",
-            empty_icon: "view-list-symbolic",
-            empty_title: "No branches yet",
-            empty_description: "This repository has no commits.",
-        });
+        // Branch names often share a long prefix and differ at the end, so the
+        // middle is elided to keep both ends readable.
+        let sidebar = MasterList::with_title_ellipsis(
+            MasterListConfig {
+                row: sidebar_row,
+                search_text: sidebar_search,
+                search_placeholder: "Filter branches and tags",
+                empty_icon: "view-list-symbolic",
+                empty_title: "No branches yet",
+                empty_description: "This repository has no commits.",
+            },
+            gtk::pango::EllipsizeMode::Middle,
+        );
         let picker_model = gtk::StringList::new(&[]);
         let picker = gtk::DropDown::builder()
             .model(&picker_model)

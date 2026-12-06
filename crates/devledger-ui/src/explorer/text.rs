@@ -211,6 +211,61 @@ pub fn format_diff(diff: &FileDiff) -> Vec<StyledLine> {
     out
 }
 
+// ----------------------------------------------------------- hover text
+
+/// Longest subject shown in a hover tip; the row itself may cut it much sooner.
+const TIP_SUBJECT_CHARS: usize = 300;
+/// Most references named in a hover tip before "and N more".
+const TIP_REFS: usize = 12;
+
+/// What the hover tip of a commit row says: the whole subject, who and when,
+/// every reference that points here (the row may show only a few) and how
+/// many branch lines the graph had to fold in this row.
+///
+/// Plain text (never markup), because subjects and branch names come from the
+/// repository and are untrusted.
+#[must_use]
+pub fn commit_tooltip(
+    subject: &str,
+    short_hash: &str,
+    author: &str,
+    when: &str,
+    references: &[String],
+    folded_lanes: u16,
+) -> String {
+    let subject = subject.trim();
+    let subject = if subject.chars().count() > TIP_SUBJECT_CHARS {
+        let cut: String = subject.chars().take(TIP_SUBJECT_CHARS).collect();
+        format!("{}…", cut.trim_end())
+    } else if subject.is_empty() {
+        "(no subject)".to_owned()
+    } else {
+        subject.to_owned()
+    };
+    let mut lines = vec![subject, format!("{short_hash} · {author} · {when}")];
+    if !references.is_empty() {
+        let shown: Vec<&str> = references
+            .iter()
+            .take(TIP_REFS)
+            .map(String::as_str)
+            .collect();
+        let more = if references.len() > TIP_REFS {
+            format!(" and {} more", references.len() - TIP_REFS)
+        } else {
+            String::new()
+        };
+        lines.push(format!("{}{more}", shown.join(", ")));
+    }
+    if folded_lanes > 0 {
+        // The "+N" in the row is terse; say what it means.
+        lines.push(format!(
+            "Not drawn separately here: {} (folded into the last lane).",
+            count(u32::from(folded_lanes), "branch line")
+        ));
+    }
+    lines.join("\n")
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
@@ -473,5 +528,88 @@ mod tests {
                 .text
                 .starts_with("Diff truncated")
         );
+    }
+
+    #[test]
+    fn the_hover_text_has_subject_then_who_and_when_then_references() {
+        let tip = commit_tooltip(
+            "Fix the thing",
+            "abc1234",
+            "Ada",
+            "09/30/25 11:08",
+            &["main".into(), "origin/main".into(), "v1".into()],
+            0,
+        );
+        assert_eq!(
+            tip,
+            "Fix the thing\nabc1234 · Ada · 09/30/25 11:08\nmain, origin/main, v1"
+        );
+    }
+
+    #[test]
+    fn the_hover_text_omits_the_reference_line_when_there_are_none() {
+        let tip = commit_tooltip("Subject", "abc1234", "Ada", "today", &[], 0);
+        assert_eq!(tip.lines().count(), 2);
+    }
+
+    #[test]
+    fn folded_lanes_are_explained_with_the_right_plural() {
+        let one = commit_tooltip("S", "abc1234", "Ada", "today", &[], 1);
+        assert!(
+            one.ends_with("Not drawn separately here: 1 branch line (folded into the last lane)."),
+            "{one}"
+        );
+        let many = commit_tooltip("S", "abc1234", "Ada", "today", &["main".into()], 5);
+        let last = many.lines().last().unwrap();
+        assert!(last.contains("5 branch lines"), "{last}");
+        assert_eq!(many.lines().count(), 4, "references stay on their own line");
+        let none = commit_tooltip("S", "abc1234", "Ada", "today", &[], 0);
+        assert!(!none.contains("folded"));
+    }
+
+    #[test]
+    fn exactly_the_most_references_are_all_listed_without_a_count() {
+        let refs: Vec<String> = (0..TIP_REFS).map(|n| format!("b{n}")).collect();
+        let tip = commit_tooltip("S", "abc1234", "Ada", "today", &refs, 0);
+        let last = tip.lines().last().unwrap();
+        assert!(last.ends_with("b11"), "{last}");
+        assert!(!last.contains("more"));
+    }
+
+    #[test]
+    fn a_missing_subject_is_named_rather_than_left_blank() {
+        let tip = commit_tooltip("   ", "abc1234", "Ada", "today", &[], 0);
+        assert!(tip.starts_with("(no subject)\n"));
+    }
+
+    #[test]
+    fn a_huge_subject_is_cut_on_a_character_boundary() {
+        let subject = "é".repeat(1000);
+        let tip = commit_tooltip(&subject, "abc1234", "Ada", "today", &[], 0);
+        let first = tip.lines().next().unwrap();
+        assert_eq!(first.chars().count(), TIP_SUBJECT_CHARS + 1);
+        assert!(first.ends_with('…'));
+    }
+
+    #[test]
+    fn a_subject_at_exactly_the_limit_is_kept_whole() {
+        let subject = "x".repeat(TIP_SUBJECT_CHARS);
+        let tip = commit_tooltip(&subject, "abc1234", "Ada", "today", &[], 0);
+        assert_eq!(tip.lines().next().unwrap(), subject);
+    }
+
+    #[test]
+    fn many_references_are_counted_not_listed_without_end() {
+        let refs: Vec<String> = (0..15).map(|n| format!("b{n}")).collect();
+        let tip = commit_tooltip("S", "abc1234", "Ada", "today", &refs, 0);
+        let last = tip.lines().last().unwrap();
+        assert!(last.ends_with("b11 and 3 more"), "{last}");
+        assert!(!last.contains("b12"));
+    }
+
+    #[test]
+    fn markup_in_a_subject_stays_literal_text() {
+        let tip = commit_tooltip("<b>x</b> & <a href='y'>", "abc1234", "Ada", "t", &[], 0);
+        assert!(tip.starts_with("<b>x</b> & <a href='y'>"));
     }
 }

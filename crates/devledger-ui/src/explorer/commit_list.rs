@@ -27,16 +27,13 @@ use gtk4::cairo;
 use gtk4::prelude::*;
 use gtk4::{gdk, glib, pango};
 
-use super::geometry::shapes;
+use super::geometry::{
+    GRAPH_PADDING, GraphMetrics, MIN_ROW_HEIGHT, graph_metrics, node_radius, row_height, shapes,
+};
 use super::palette::{self, Rgb};
+use super::text::commit_tooltip;
 use crate::format;
 
-const ROW_HEIGHT: f64 = 26.0;
-const LANE_WIDTH: f64 = 14.0;
-const NODE_RADIUS: f64 = 4.5;
-const GRAPH_PADDING: f64 = 10.0;
-/// Lanes drawn before the rest are summarised as "+N".
-const LANE_CAP: u16 = 10;
 const AUTHOR_WIDTH: f64 = 120.0;
 const DATE_WIDTH: f64 = 112.0;
 /// The subject keeps at least this much room; the author and date columns
@@ -65,6 +62,8 @@ struct Inner {
     decorations: RefCell<HashMap<CommitId, Vec<Decoration>>>,
     head_commit: RefCell<Option<CommitId>>,
     has_more: Cell<bool>,
+    /// Height of every row, following the font; see [`row_height`].
+    row_height: Cell<f64>,
     on_select: Callback<usize>,
     on_near_end: Callback<()>,
 }
@@ -85,8 +84,14 @@ impl CommitList {
             .accessible_role(gtk::AccessibleRole::List)
             .build();
         area.update_property(&[gtk::accessible::Property::Label("Commit history")]);
-        let adjustment =
-            gtk::Adjustment::new(0.0, 0.0, 1.0, ROW_HEIGHT * 3.0, ROW_HEIGHT * 10.0, 1.0);
+        let adjustment = gtk::Adjustment::new(
+            0.0,
+            0.0,
+            1.0,
+            MIN_ROW_HEIGHT * 3.0,
+            MIN_ROW_HEIGHT * 10.0,
+            1.0,
+        );
         let scrollbar = gtk::Scrollbar::builder()
             .orientation(gtk::Orientation::Vertical)
             .adjustment(&adjustment)
@@ -105,6 +110,7 @@ impl CommitList {
             decorations: RefCell::new(HashMap::new()),
             head_commit: RefCell::new(None),
             has_more: Cell::new(false),
+            row_height: Cell::new(MIN_ROW_HEIGHT),
             on_select: RefCell::new(None),
             on_near_end: RefCell::new(None),
         });
@@ -206,6 +212,25 @@ impl Inner {
             let this = Rc::clone(this);
             move |_, _, _| this.refresh()
         });
+        // A new system font or text size changes how tall a row must be.
+        if let Some(settings) = gtk::Settings::default() {
+            for property in ["gtk-font-name", "gtk-xft-dpi"] {
+                let weak = Rc::downgrade(this);
+                settings.connect_notify_local(Some(property), move |_, _| {
+                    if let Some(this) = weak.upgrade() {
+                        this.refresh();
+                    }
+                });
+            }
+        }
+
+        // Hover tip: the whole subject and every reference, because the row
+        // truncates both.
+        this.area.set_has_tooltip(true);
+        this.area.connect_query_tooltip({
+            let this = Rc::clone(this);
+            move |_, _x, y, _keyboard, tooltip| this.fill_tooltip(f64::from(y), tooltip)
+        });
         this.adjustment.connect_value_changed({
             let this = Rc::clone(this);
             move |_| {
@@ -219,7 +244,7 @@ impl Inner {
             let this = Rc::clone(this);
             move |_, _dx, dy| {
                 let adjustment = &this.adjustment;
-                adjustment.set_value(adjustment.value() + dy * ROW_HEIGHT * 3.0);
+                adjustment.set_value(adjustment.value() + dy * this.row_height.get() * 3.0);
                 glib::Propagation::Stop
             }
         });
@@ -264,13 +289,30 @@ impl Inner {
 
     // ---------------------------------------------------------- state
 
+    /// Row height for the current font. Called whenever the font may have
+    /// changed (theme or text-size change) and before the scroll range is set.
+    fn measure_row_height(&self) -> f64 {
+        let layout = self.area.create_pango_layout(Some("Ag"));
+        row_height(layout.pixel_size().1)
+    }
+
     fn refresh(&self) {
         let rows = self.graph.borrow().len() as f64;
         let height = f64::from(self.area.height()).max(1.0);
-        let upper = (rows * ROW_HEIGHT).max(height);
-        let value = self.adjustment.value().min((upper - height).max(0.0));
+        let previous = self.row_height.get();
+        let row = self.measure_row_height();
+        // Keep the same commit at the top when the row height changes.
+        let top_row = self.adjustment.value() / previous;
+        self.row_height.set(row);
+        let upper = (rows * row).max(height);
+        let wanted = if (row - previous).abs() > f64::EPSILON {
+            top_row * row
+        } else {
+            self.adjustment.value()
+        };
+        let value = wanted.min((upper - height).max(0.0));
         self.adjustment
-            .configure(value, 0.0, upper, ROW_HEIGHT * 3.0, height * 0.9, height);
+            .configure(value, 0.0, upper, row * 3.0, height * 0.9, height);
         self.area.queue_draw();
         self.check_near_end();
     }
@@ -280,7 +322,7 @@ impl Inner {
             return;
         }
         let bottom = self.adjustment.value() + self.adjustment.page_size();
-        if bottom >= self.adjustment.upper() - NEAR_END_ROWS * ROW_HEIGHT {
+        if bottom >= self.adjustment.upper() - NEAR_END_ROWS * self.row_height.get() {
             let callback = self.on_near_end.borrow().clone();
             if let Some(callback) = callback {
                 callback(());
@@ -288,8 +330,47 @@ impl Inner {
         }
     }
 
+    fn fill_tooltip(&self, y: f64, tooltip: &gtk::Tooltip) -> bool {
+        let Some(index) = self.row_at(y) else {
+            return false;
+        };
+        let graph = self.graph.borrow();
+        let Some(commit) = graph.commits().get(index) else {
+            return false;
+        };
+        let metrics = graph_metrics(graph.widest(), f64::from(self.area.width()));
+        let folded = graph
+            .rows()
+            .get(index)
+            .map_or(0, |row| row.width.saturating_sub(metrics.lane_cap));
+        let references: Vec<String> = self
+            .decorations
+            .borrow()
+            .get(&commit.id)
+            .map(|labels| labels.iter().map(|d| d.text.clone()).collect())
+            .unwrap_or_default();
+        tooltip.set_text(Some(&commit_tooltip(
+            &commit.subject,
+            commit.id.short(),
+            &commit.author_name,
+            &format::timestamp(commit.authored_at),
+            &references,
+            folded,
+        )));
+        // Stay put while the pointer moves within this row.
+        let row = self.row_height.get();
+        let top = index as f64 * row - self.adjustment.value();
+        tooltip.set_tip_area(&gdk::Rectangle::new(
+            0,
+            top as i32,
+            self.area.width(),
+            row as i32,
+        ));
+        true
+    }
+
     fn row_at(&self, y: f64) -> Option<usize> {
-        let index = ((y + self.adjustment.value()) / ROW_HEIGHT).floor();
+        let index = ((y + self.adjustment.value()) / self.row_height.get()).floor();
         (index >= 0.0 && (index as usize) < self.graph.borrow().len()).then_some(index as usize)
     }
 
@@ -309,8 +390,9 @@ impl Inner {
     }
 
     fn ensure_visible(&self, index: usize) {
-        let top = index as f64 * ROW_HEIGHT;
-        let bottom = top + ROW_HEIGHT;
+        let row = self.row_height.get();
+        let top = index as f64 * row;
+        let bottom = top + row;
         let (value, page) = (self.adjustment.value(), self.adjustment.page_size());
         if top < value {
             self.adjustment.set_value(top);
@@ -325,7 +407,8 @@ impl Inner {
             return glib::Propagation::Proceed;
         }
         let current = self.selected.get();
-        let page_rows = ((self.adjustment.page_size() / ROW_HEIGHT).floor() as usize).max(1);
+        let page_rows =
+            ((self.adjustment.page_size() / self.row_height.get()).floor() as usize).max(1);
         let target = match key {
             gdk::Key::Down => Some(current.map_or(0, |c| (c + 1).min(len - 1))),
             gdk::Key::Up => Some(current.map_or(0, |c| c.saturating_sub(1))),
@@ -413,18 +496,17 @@ impl Inner {
         }
         let colors = Colors::lookup(area);
         let offset = self.adjustment.value();
-        let first = (offset / ROW_HEIGHT).floor().max(0.0) as usize;
-        let last = (((offset + height) / ROW_HEIGHT).ceil().max(0.0) as usize).min(graph.len());
+        let row_h = self.row_height.get();
+        let first = (offset / row_h).floor().max(0.0) as usize;
+        let last = (((offset + height) / row_h).ceil().max(0.0) as usize).min(graph.len());
 
-        let lanes = f64::from(graph.widest().clamp(1, LANE_CAP));
-        let graph_width = GRAPH_PADDING * 2.0
-            + lanes * LANE_WIDTH
-            + if graph.widest() > LANE_CAP { 26.0 } else { 0.0 };
+        let metrics = graph_metrics(graph.widest(), width);
+        let graph_width = metrics.width;
         let head = self.head_commit.borrow();
         let decorations = self.decorations.borrow();
 
         for index in first..last {
-            let y = index as f64 * ROW_HEIGHT - offset;
+            let y = index as f64 * row_h - offset;
             let commit = &graph.commits()[index];
             let selected = self.selected.get() == Some(index);
             if selected {
@@ -433,7 +515,7 @@ impl Inner {
                     colors.selected_bg.1,
                     colors.selected_bg.2,
                 );
-                cr.rectangle(0.0, y, width, ROW_HEIGHT);
+                cr.rectangle(0.0, y, width, row_h);
                 let _ = cr.fill();
             }
             let row_bg = if selected {
@@ -455,7 +537,8 @@ impl Inner {
                 row_bg,
                 text_color,
                 head.as_ref() == Some(&commit.id),
-                graph_width,
+                &metrics,
+                row_h,
             );
             Self::draw_texts(
                 area,
@@ -466,6 +549,7 @@ impl Inner {
                 width,
                 graph_width,
                 text_color,
+                row_h,
             );
         }
     }
@@ -479,6 +563,7 @@ impl Inner {
         width: f64,
         graph_width: f64,
         color: Rgb,
+        row_h: f64,
     ) {
         let room = width - graph_width - COLUMN_GAP;
         let show_date = room >= MIN_SUBJECT_WIDTH + DATE_WIDTH + COLUMN_GAP;
@@ -504,11 +589,11 @@ impl Inner {
                 if x > pill_limit - 40.0 {
                     break;
                 }
-                x += draw_pill(area, cr, decoration, x, y, pill_limit - x, color) + 6.0;
+                x += draw_pill(area, cr, decoration, x, y, pill_limit - x, color, row_h) + 6.0;
             }
             if decorations.len() > MAX_PILLS {
                 let more = format!("+{}", decorations.len() - MAX_PILLS);
-                x += draw_text(area, cr, &more, x, y, 40.0, color, 0.6, false) + 6.0;
+                x += draw_text(area, cr, &more, x, y, 40.0, color, 0.6, false, row_h) + 6.0;
             }
         }
 
@@ -522,6 +607,7 @@ impl Inner {
             color,
             1.0,
             false,
+            row_h,
         );
         if show_author {
             draw_text(
@@ -534,11 +620,14 @@ impl Inner {
                 color,
                 0.65,
                 false,
+                row_h,
             );
         }
         if show_date {
             let when = format::timestamp(commit.authored_at);
-            draw_text(area, cr, &when, date_x, y, DATE_WIDTH, color, 0.65, false);
+            draw_text(
+                area, cr, &when, date_x, y, DATE_WIDTH, color, 0.65, false, row_h,
+            );
         }
     }
 }
@@ -592,8 +681,8 @@ impl Colors {
 
 // ------------------------------------------------------------ drawing helpers
 
-fn lane_x(lane: f64) -> f64 {
-    GRAPH_PADDING + (lane + 0.5) * LANE_WIDTH
+fn lane_x(lane: f64, lane_width: f64) -> f64 {
+    GRAPH_PADDING + (lane + 0.5) * lane_width
 }
 
 fn set_color(cr: &cairo::Context, color: Rgb, alpha: f64) {
@@ -608,21 +697,25 @@ fn draw_graph_row(
     background: Rgb,
     text: Rgb,
     is_head: bool,
-    graph_width: f64,
+    metrics: &GraphMetrics,
+    row_h: f64,
 ) {
-    let shapes = shapes(row, is_merge, LANE_CAP);
+    let shapes = shapes(row, is_merge, metrics.lane_cap);
+    let graph_width = metrics.width;
+    let lane_width = metrics.lane_width;
+    let radius = node_radius(lane_width);
 
     // Clip so nothing bleeds into the text columns.
     let _ = cr.save();
-    cr.rectangle(0.0, y, graph_width, ROW_HEIGHT);
+    cr.rectangle(0.0, y, graph_width, row_h);
     cr.clip();
 
     cr.set_line_width(2.0);
     cr.set_line_cap(cairo::LineCap::Round);
     for line in &shapes.lines {
         set_color(cr, palette::lane_color(line.color), 1.0);
-        let (x0, y0) = (lane_x(line.from.lane), y + line.from.y * ROW_HEIGHT);
-        let (x1, y1) = (lane_x(line.to.lane), y + line.to.y * ROW_HEIGHT);
+        let (x0, y0) = (lane_x(line.from.lane, lane_width), y + line.from.y * row_h);
+        let (x1, y1) = (lane_x(line.to.lane, lane_width), y + line.to.y * row_h);
         cr.move_to(x0, y0);
         if (x0 - x1).abs() < f64::EPSILON {
             cr.line_to(x1, y1);
@@ -634,44 +727,26 @@ fn draw_graph_row(
         let _ = cr.stroke();
     }
 
-    let center = (lane_x(shapes.node.lane), y + ROW_HEIGHT / 2.0);
+    let center = (lane_x(shapes.node.lane, lane_width), y + row_h / 2.0);
     let color = palette::lane_color(shapes.node.color);
     if shapes.node.hollow {
         // Merge: a ring with the row background showing through.
         set_color(cr, background, 1.0);
-        cr.arc(
-            center.0,
-            center.1,
-            NODE_RADIUS + 1.0,
-            0.0,
-            std::f64::consts::TAU,
-        );
+        cr.arc(center.0, center.1, radius + 1.0, 0.0, std::f64::consts::TAU);
         let _ = cr.fill();
         set_color(cr, color, 1.0);
         cr.set_line_width(2.0);
-        cr.arc(
-            center.0,
-            center.1,
-            NODE_RADIUS - 0.5,
-            0.0,
-            std::f64::consts::TAU,
-        );
+        cr.arc(center.0, center.1, radius - 0.5, 0.0, std::f64::consts::TAU);
         let _ = cr.stroke();
     } else {
         set_color(cr, color, 1.0);
-        cr.arc(center.0, center.1, NODE_RADIUS, 0.0, std::f64::consts::TAU);
+        cr.arc(center.0, center.1, radius, 0.0, std::f64::consts::TAU);
         let _ = cr.fill();
     }
     if is_head {
         set_color(cr, text, 0.9);
         cr.set_line_width(1.5);
-        cr.arc(
-            center.0,
-            center.1,
-            NODE_RADIUS + 3.0,
-            0.0,
-            std::f64::consts::TAU,
-        );
+        cr.arc(center.0, center.1, radius + 3.0, 0.0, std::f64::consts::TAU);
         let _ = cr.stroke();
     }
     let _ = cr.restore();
@@ -682,7 +757,7 @@ fn draw_graph_row(
         cr.select_font_face("sans", cairo::FontSlant::Normal, cairo::FontWeight::Normal);
         cr.set_font_size(10.0);
         set_color(cr, text, 0.6);
-        cr.move_to(graph_width - 24.0, y + ROW_HEIGHT / 2.0 + 3.5);
+        cr.move_to(graph_width - 24.0, y + row_h / 2.0 + 3.5);
         let _ = cr.show_text(&format!("+{}", shapes.hidden_lanes));
         let _ = cr.restore();
     }
@@ -694,10 +769,11 @@ fn layout(
     max_width: f64,
     scale: f64,
     bold: bool,
+    ellipsis: pango::EllipsizeMode,
 ) -> pango::Layout {
     let layout = area.create_pango_layout(Some(text));
     layout.set_width((max_width * f64::from(pango::SCALE)) as i32);
-    layout.set_ellipsize(pango::EllipsizeMode::End);
+    layout.set_ellipsize(ellipsis);
     let attributes = pango::AttrList::new();
     if (scale - 1.0).abs() > f64::EPSILON {
         attributes.insert(pango::AttrFloat::new_scale(scale));
@@ -720,11 +796,12 @@ fn draw_text(
     color: Rgb,
     alpha: f64,
     bold: bool,
+    row_h: f64,
 ) -> f64 {
-    let layout = layout(area, text, max_width, 1.0, bold);
+    let layout = layout(area, text, max_width, 1.0, bold, pango::EllipsizeMode::End);
     let (w, h) = layout.pixel_size();
     set_color(cr, color, alpha);
-    cr.move_to(x, row_y + (ROW_HEIGHT - f64::from(h)) / 2.0);
+    cr.move_to(x, row_y + (row_h - f64::from(h)) / 2.0);
     pangocairo::functions::show_layout(cr, &layout);
     f64::from(w)
 }
@@ -738,6 +815,7 @@ fn draw_pill(
     row_y: f64,
     max_width: f64,
     text_color: Rgb,
+    row_h: f64,
 ) -> f64 {
     let accent = match decoration.kind {
         RefKind::LocalBranch => palette::LOCAL_BRANCH,
@@ -750,10 +828,12 @@ fn draw_pill(
         (max_width - 12.0).max(20.0),
         0.85,
         decoration.is_head,
+        // Branch names often differ only at the end; keep both ends visible.
+        pango::EllipsizeMode::Middle,
     );
     let (w, h) = layout.pixel_size();
     let (pill_w, pill_h) = (f64::from(w) + 12.0, f64::from(h) + 4.0);
-    let top = row_y + (ROW_HEIGHT - pill_h) / 2.0;
+    let top = row_y + (row_h - pill_h) / 2.0;
 
     rounded_rect(cr, x, top, pill_w, pill_h, 4.0);
     set_color(cr, accent, if decoration.is_head { 0.35 } else { 0.2 });
