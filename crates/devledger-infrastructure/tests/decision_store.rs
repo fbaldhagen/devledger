@@ -590,3 +590,23 @@ fn the_mentions_follow_edits_and_deletes() {
     assert!(store.list_decisions_linking(b.id).unwrap().is_empty());
     assert!(store.get_decision(decision.id).unwrap().is_some());
 }
+
+#[test]
+fn recent_decisions_are_the_newest_changes_first_across_projects_without_their_texts() {
+    let store = store();
+    let (a, b) = (project(&store, "A"), project(&store, "B"));
+    add(&store, &a, "first", 10);
+    let newest = add(&store, &b, "newest", 30);
+    add(&store, &a, "middle", 20);
+
+    let recent = store.list_recent_decisions(2).unwrap();
+
+    let titles: Vec<_> = recent.iter().map(|d| d.summary.title.as_str()).collect();
+    assert_eq!(titles, ["newest", "middle"]);
+    assert_eq!(recent[0].summary.id, newest.id);
+    assert_eq!(recent[0].summary.project, b.id);
+    assert_eq!(recent[0].summary.number, newest.number);
+    assert_eq!(recent[0].updated_at, at(30));
+    assert_eq!(store.list_recent_decisions(10).unwrap().len(), 3);
+    assert!(store.list_recent_decisions(0).unwrap().is_empty());
+}

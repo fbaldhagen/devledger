@@ -2,7 +2,9 @@
 
 use std::collections::HashMap;
 
-use devledger_application::ports::{DecisionStore, DecisionSummary, StoreError, StoreResult};
+use devledger_application::ports::{
+    DecisionStore, DecisionSummary, RecentDecision, StoreError, StoreResult,
+};
 use devledger_domain::decisions::{
     Decision, DecisionId, DecisionNumber, DecisionStatus, DecisionTitle,
 };
@@ -269,6 +271,38 @@ impl DecisionStore for SqliteStore {
                     status: status
                         .parse::<DecisionStatus>()
                         .map_err(|e| conversion_failure(4, Type::Text, e))?,
+                })
+            })?;
+            rows.collect()
+        })
+    }
+
+    fn list_recent_decisions(&self, limit: usize) -> StoreResult<Vec<RecentDecision>> {
+        self.with_connection(|conn| {
+            let mut statement = conn.prepare_cached(
+                "SELECT id, project_id, number, title, status, updated_at \
+                 FROM architectural_decisions \
+                 ORDER BY updated_at DESC, id DESC LIMIT ?1",
+            )?;
+            let rows = statement.query_map([i64::try_from(limit).unwrap_or(i64::MAX)], |row| {
+                let number: i64 = row.get(2)?;
+                let title: String = row.get(3)?;
+                let status: String = row.get(4)?;
+                Ok(RecentDecision {
+                    summary: DecisionSummary {
+                        id: read_id(row, 0)?,
+                        project: read_id(row, 1)?,
+                        number: u32::try_from(number)
+                            .ok()
+                            .and_then(DecisionNumber::new)
+                            .ok_or(rusqlite::Error::IntegralValueOutOfRange(2, number))?,
+                        title: DecisionTitle::new(&title)
+                            .map_err(|e| conversion_failure(3, Type::Text, e))?,
+                        status: status
+                            .parse::<DecisionStatus>()
+                            .map_err(|e| conversion_failure(4, Type::Text, e))?,
+                    },
+                    updated_at: read_timestamp(row, 5)?,
                 })
             })?;
             rows.collect()
