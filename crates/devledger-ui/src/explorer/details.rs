@@ -11,8 +11,8 @@ use devledger_domain::git::{
 };
 use devledger_domain::journal::JournalEntryId;
 use gtk4 as gtk;
-use gtk4::gdk;
 use gtk4::prelude::*;
+use gtk4::{gdk, pango};
 
 use super::text::{
     LineStyle, entry_change, entry_row, file_row, format_diff, working_tree_summary,
@@ -86,6 +86,9 @@ impl DetailsPane {
             .xalign(0.0)
             .selectable(true)
             .hexpand(true)
+            // A 40-character hash must not set the pane's minimum width.
+            .wrap(true)
+            .wrap_mode(pango::WrapMode::Char)
             .css_classes(["monospace", "caption"])
             .build();
         let copy = gtk::Button::builder()

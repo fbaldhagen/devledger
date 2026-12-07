@@ -14,6 +14,7 @@ use gtk::{gdk, gio, pango};
 use gtk4 as gtk;
 
 use crate::markdown::{self, BlockKind, Document, Span};
+use crate::theme;
 
 /// Called with the destination when a link could not be opened.
 type OpenFailed = Rc<dyn Fn(&str)>;
@@ -23,6 +24,8 @@ type OpenFailed = Rc<dyn Fn(&str)>;
 pub struct MarkdownView {
     view: gtk::TextView,
     links: Rc<RefCell<Vec<String>>>,
+    /// What is shown, kept so it can be redrawn when the theme changes.
+    source: Rc<RefCell<String>>,
 }
 
 impl std::fmt::Debug for MarkdownView {
@@ -111,7 +114,41 @@ impl MarkdownView {
             }
         });
 
-        Self { view, links }
+        let this = Self {
+            view,
+            links,
+            source: Rc::new(RefCell::new(String::new())),
+        };
+        this.redraw_on_theme_change();
+        this
+    }
+
+    /// Link colour depends on the theme, so a change of theme (or the view
+    /// first getting a style, when it is shown) redraws what is displayed.
+    fn redraw_on_theme_change(&self) {
+        let redraw = {
+            let this = self.clone();
+            move || {
+                let source = this.source.borrow().clone();
+                if !source.is_empty() {
+                    this.set_markdown(&source);
+                }
+            }
+        };
+        self.view.connect_map({
+            let redraw = redraw.clone();
+            move |_| redraw()
+        });
+        if let Some(settings) = gtk::Settings::default() {
+            for property in ["gtk-theme-name", "gtk-application-prefer-dark-theme"] {
+                let redraw = redraw.clone();
+                // The widget restyles after the setting lands, so wait a turn.
+                settings.connect_notify_local(Some(property), move |_, _| {
+                    let redraw = redraw.clone();
+                    gtk::glib::idle_add_local_once(redraw);
+                });
+            }
+        }
     }
 
     #[must_use]
@@ -121,9 +158,16 @@ impl MarkdownView {
 
     /// Replaces what is shown with `source`, rendered safely.
     pub fn set_markdown(&self, source: &str) {
+        source.clone_into(&mut self.source.borrow_mut());
         let document = markdown::parse(source);
         let buffer = gtk::TextBuffer::new(None);
-        draw(&buffer, &document);
+        let fg = self.view.color();
+        let text = theme::Rgb(
+            f64::from(fg.red()),
+            f64::from(fg.green()),
+            f64::from(fg.blue()),
+        );
+        draw(&buffer, &document, text);
         *self.links.borrow_mut() = document.links;
         self.view.set_buffer(Some(&buffer));
     }
@@ -135,7 +179,7 @@ fn grey(alpha: f32) -> gdk::RGBA {
 
 /// The text tags every document uses. Created in priority order: later tags
 /// win, so inline styles override block styles.
-fn create_base_tags(buffer: &gtk::TextBuffer) {
+fn create_base_tags(buffer: &gtk::TextBuffer, text: theme::Rgb) {
     buffer.create_tag(Some("para"), &[("pixels-below-lines", &8i32)]);
     for (level, scale) in [
         (1u8, 1.7f64),
@@ -170,7 +214,15 @@ fn create_base_tags(buffer: &gtk::TextBuffer) {
             ("pixels-below-lines", &8i32),
         ],
     );
-    buffer.create_tag(Some("quote"), &[("foreground-rgba", &grey(1.0))]);
+    // Narrowing to GDK's f32 loses nothing visible.
+    #[allow(clippy::cast_possible_truncation)]
+    let quote = gdk::RGBA::new(
+        text.0 as f32,
+        text.1 as f32,
+        text.2 as f32,
+        theme::QUOTE_ALPHA as f32,
+    );
+    buffer.create_tag(Some("quote"), &[("foreground-rgba", &quote)]);
     buffer.create_tag(Some("bold"), &[("weight", &700i32)]);
     buffer.create_tag(Some("italic"), &[("style", &pango::Style::Italic)]);
     buffer.create_tag(Some("strike"), &[("strikethrough", &true)]);
@@ -198,13 +250,17 @@ fn margin_tag(
     name
 }
 
-fn draw(buffer: &gtk::TextBuffer, document: &Document) {
-    create_base_tags(buffer);
+fn draw(buffer: &gtk::TextBuffer, document: &Document, text: theme::Rgb) {
+    let link = theme::link_color(text);
+    // Channels are 0..=1, so narrowing to GDK's f32 loses nothing visible.
+    #[allow(clippy::cast_possible_truncation)]
+    let link_rgba = gdk::RGBA::new(link.0 as f32, link.1 as f32, link.2 as f32, 1.0);
+    create_base_tags(buffer, text);
     for index in 0..document.links.len() {
         buffer.create_tag(
             Some(&format!("link-{index}")),
             &[
-                ("foreground", &"#3584e4"),
+                ("foreground-rgba", &link_rgba),
                 ("underline", &pango::Underline::Single),
             ],
         );
