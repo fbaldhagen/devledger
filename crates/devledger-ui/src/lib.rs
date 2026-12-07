@@ -29,6 +29,7 @@ mod links;
 mod markdown;
 mod markdown_view;
 mod navigation;
+mod navigator;
 mod overview;
 mod remote;
 mod scan;
