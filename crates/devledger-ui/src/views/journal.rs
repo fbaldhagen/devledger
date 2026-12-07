@@ -17,7 +17,9 @@ use gtk::prelude::*;
 use gtk4 as gtk;
 
 use super::{NextActionsPanel, PanelContext, compact, parent_window};
-use crate::components::{MasterList, MasterListConfig, RowContent, first_available, status_page};
+use crate::components::{
+    MasterList, MasterListConfig, RowContent, first_available, fit_width, status_page,
+};
 use crate::context::UiContext;
 use crate::errors::user_message;
 use crate::format;
@@ -359,6 +361,40 @@ impl Editor {
     }
 }
 
+/// The right-hand stack: nothing selected, reading, editing. It sizes to the
+/// page being shown rather than the widest page (the editor).
+fn detail_pages(
+    reader: &Reader,
+    editor: &Editor,
+    read_actions: [&gtk::Button; 2],
+    edit_actions: [&gtk::Button; 2],
+) -> gtk::Stack {
+    let pages = gtk::Stack::builder()
+        .hexpand(true)
+        .vexpand(true)
+        .hhomogeneous(false)
+        .build();
+    pages.add_named(
+        &status_page(
+            first_available(&["document-edit-symbolic", "text-editor-symbolic"]),
+            "No entry selected",
+            "Select an entry to read it, or use New Entry.",
+            None,
+        ),
+        Some("empty"),
+    );
+    pages.add_named(
+        &page_with_actions(&reader.root, &read_actions),
+        Some("view"),
+    );
+    pages.add_named(
+        &page_with_actions(&editor.root, &edit_actions),
+        Some("edit"),
+    );
+    pages.set_visible_child_name("empty");
+    pages
+}
+
 impl JournalView {
     pub fn new(ctx: &UiContext) -> Self {
         let list = MasterList::new(MasterListConfig {
@@ -411,26 +447,17 @@ impl JournalView {
             .build();
         let cancel_button = gtk::Button::with_label("Cancel");
 
-        let pages = gtk::Stack::builder().hexpand(true).vexpand(true).build();
-        pages.add_named(
-            &status_page(
-                first_available(&["document-edit-symbolic", "text-editor-symbolic"]),
-                "No entry selected",
-                "Select an entry to read it, or use New Entry.",
-                None,
-            ),
-            Some("empty"),
+        let pages = detail_pages(
+            &reader,
+            &editor,
+            [&edit_button, &delete_button],
+            [&cancel_button, &save_button],
         );
-        let read_page = page_with_actions(&reader.root, &[&edit_button, &delete_button]);
-        let edit_page = page_with_actions(&editor.root, &[&cancel_button, &save_button]);
-        pages.add_named(&read_page, Some("view"));
-        pages.add_named(&edit_page, Some("edit"));
-        pages.set_visible_child_name("empty");
 
         let root = gtk::Paned::builder()
             .orientation(gtk::Orientation::Horizontal)
             .start_child(&left)
-            .end_child(&pages)
+            .end_child(&fit_width(&pages))
             .position(380)
             .shrink_start_child(false)
             .resize_start_child(false)

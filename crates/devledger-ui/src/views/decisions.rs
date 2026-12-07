@@ -17,7 +17,9 @@ use gtk4 as gtk;
 
 use super::journal::{dropdown, field, label, page_with_actions, scrolled, set_options};
 use super::{NextActionsPanel, PanelContext, compact, heading, parent_window};
-use crate::components::{MasterList, MasterListConfig, RowContent, first_available, status_page};
+use crate::components::{
+    MasterList, MasterListConfig, RowContent, first_available, fit_width, status_page,
+};
 use crate::context::UiContext;
 use crate::decisions::{self, Filter, LinkNames};
 use crate::errors::user_message;
@@ -422,7 +424,12 @@ impl DecisionsView {
             .build();
         let cancel_button = gtk::Button::with_label("Cancel");
 
-        let pages = gtk::Stack::builder().hexpand(true).vexpand(true).build();
+        let pages = gtk::Stack::builder()
+            .hexpand(true)
+            .vexpand(true)
+            // Size to the page being shown, not the widest page (the editor).
+            .hhomogeneous(false)
+            .build();
         pages.add_named(
             &status_page(
                 first_available(&["emblem-important-symbolic", "dialog-information-symbolic"]),
@@ -445,7 +452,7 @@ impl DecisionsView {
         let root = gtk::Paned::builder()
             .orientation(gtk::Orientation::Horizontal)
             .start_child(&left)
-            .end_child(&pages)
+            .end_child(&fit_width(&pages))
             .position(380)
             .shrink_start_child(false)
             .resize_start_child(false)
