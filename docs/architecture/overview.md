@@ -164,3 +164,12 @@ for every data region, and a single `UiContext::call` path for background work.
 | Use cases (discover, sync, compare, record) | `application` |
 | SQLite, Git CLI, GitHub, credentials, discovery | `infrastructure` |
 | Navigation, views, Git graph widget | `ui` |
+
+## Back and forward
+
+See [ADR 0024](../decisions/0024-back-and-forward.md). `ui/src/navigator.rs`
+keeps a bounded history of places (a section, or one item reached by search or
+a link). The window records the sidebar's section changes and every jump to an
+item, and replays a place through the same code a search result uses. A step
+that a view refuses (something is being edited) leaves the position unchanged.
+The logic has no widgets and is unit-tested.
