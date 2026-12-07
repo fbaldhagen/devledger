@@ -14,6 +14,7 @@ use crate::components::{Banner, first_available};
 use crate::context::UiContext;
 use crate::explorer::ExplorerView;
 use crate::navigation::Section;
+use crate::navigator::{Navigator, Place, Step};
 use crate::remote::RemoteRefreshController;
 use crate::scan::ScanController;
 use crate::search_palette;
@@ -25,6 +26,11 @@ const DEFAULT_WINDOW_SIZE: (i32, i32) = (1400, 820);
 const SIDEBAR_WIDTH: i32 = 210;
 const START_SECTION: Section = Section::Overview;
 
+/// Goes to a search result or link and records the jump in the history.
+type Navigate = Rc<dyn Fn(SearchTarget)>;
+/// Shows a place from the history again; `false` when it was refused.
+type Replay = Rc<dyn Fn(Place) -> bool>;
+
 /// Builds the main window: navigation sidebar, banner and section pages.
 #[allow(clippy::too_many_lines)] // the one place that creates and wires every view
 pub fn build(
@@ -34,6 +40,7 @@ pub fn build(
 ) -> gtk::ApplicationWindow {
     let banner = Banner::new();
     let ctx = UiContext::new(runner.clone(), services.clone(), banner.clone());
+    let navigator = Navigator::new();
 
     let projects = Rc::new(ProjectsView::new(&ctx));
     let scan = ScanController::new(ctx.clone());
@@ -102,9 +109,11 @@ pub fn build(
     let sidebar = build_sidebar();
     sidebar.connect_row_selected({
         let enter_section = Rc::clone(&enter_section);
+        let navigator = Rc::clone(&navigator);
         move |_, row| {
             if let Some(section) = row.and_then(section_of_row) {
                 enter_section(section, false);
+                navigator.record(Place::Section(section));
             }
         }
     });
@@ -135,13 +144,14 @@ pub fn build(
         .build();
 
     *sidebar_slot.borrow_mut() = Some(sidebar.clone());
-    let navigate = search_navigation(
+    let (navigate, replay) = search_navigation(
         &sidebar_slot,
         &projects,
         &repositories,
         &journal,
         &decisions,
         ctx.banner(),
+        &navigator,
     );
     journal.connect_navigate(Rc::clone(&navigate));
     projects.connect_overview(Rc::clone(&navigate), Rc::clone(&open_in_explorer));
@@ -151,13 +161,17 @@ pub fn build(
         new_note_from_explorer(&sidebar_slot, &journal, ctx.banner()),
     );
     register_actions(app, &window, &sidebar, &enter_section, &ctx, &navigate);
+    register_history_actions(app, &window, &navigator, &replay);
     select_section(&sidebar, START_SECTION);
     scan_on_launch_if_enabled(&ctx, &scan);
     schedule_remote_refresh(&ctx, &remote_refresh);
     window
 }
 
-/// Where a search result goes: show its section and select the item.
+/// Where a search result or link goes: show its section and select the item.
+///
+/// Returns the function to call for a new jump, which also records it in the
+/// back/forward history, and the function that replays a recorded place.
 fn search_navigation(
     sidebar_slot: &Rc<RefCell<Option<gtk::ListBox>>>,
     projects: &Rc<ProjectsView>,
@@ -165,12 +179,15 @@ fn search_navigation(
     journal: &Rc<JournalView>,
     decisions: &Rc<DecisionsView>,
     banner: &Banner,
-) -> Rc<dyn Fn(SearchTarget)> {
-    let sidebar_slot = Rc::clone(sidebar_slot);
+    navigator: &Rc<Navigator>,
+) -> (Navigate, Replay) {
+    let slot = Rc::clone(sidebar_slot);
     let (projects, repositories) = (Rc::clone(projects), Rc::clone(repositories));
     let (journal, decisions) = (Rc::clone(journal), Rc::clone(decisions));
     let banner = banner.clone();
-    Rc::new(move |target| {
+    // Shows the target; `false` when a view refused because it is being edited.
+    let go: Rc<dyn Fn(SearchTarget) -> bool> = Rc::new(move |target| {
+        let mut accepted = true;
         let section = match target {
             SearchTarget::Project(id) => {
                 projects.focus(id);
@@ -181,13 +198,15 @@ fn search_navigation(
                 Section::Repositories
             }
             SearchTarget::JournalEntry(id) => {
-                if !journal.focus(id) {
+                accepted = journal.focus(id);
+                if !accepted {
                     banner.show_info("Finish or cancel the entry you are editing, then try again.");
                 }
                 Section::Journal
             }
             SearchTarget::Decision(id) => {
-                if !decisions.focus(id) {
+                accepted = decisions.focus(id);
+                if !accepted {
                     banner.show_info(
                         "Finish or cancel the decision you are editing, then try again.",
                     );
@@ -195,10 +214,34 @@ fn search_navigation(
                 Section::Decisions
             }
         };
-        if let Some(sidebar) = sidebar_slot.borrow().as_ref() {
+        if let Some(sidebar) = slot.borrow().as_ref() {
             select_section(sidebar, section);
         }
-    })
+        accepted
+    });
+
+    let navigate: Navigate = Rc::new({
+        let (go, navigator) = (Rc::clone(&go), Rc::clone(navigator));
+        move |target| {
+            // The section change is part of this jump, not a place of its own.
+            if navigator.quietly(|| go(target)) {
+                navigator.record(Place::Target(target));
+            }
+        }
+    });
+    let replay: Replay = Rc::new({
+        let slot = Rc::clone(sidebar_slot);
+        move |place| match place {
+            Place::Target(target) => go(target),
+            Place::Section(section) => {
+                if let Some(sidebar) = slot.borrow().as_ref() {
+                    select_section(sidebar, section);
+                }
+                true
+            }
+        }
+    });
+    (navigate, replay)
 }
 
 /// Opening a journal entry from a link is the same as opening it from a
@@ -242,14 +285,41 @@ fn side_panel(sidebar: &gtk::ListBox) -> gtk::Box {
         .action_name("win.search")
         .tooltip_text("Search everything (Ctrl+K)")
         .css_classes(["flat"])
+        .hexpand(true)
+        .build();
+    let history_button = |icon: &str, action: &str, tooltip: &str, label: &str| {
+        let button = gtk::Button::builder()
+            .icon_name(icon)
+            .action_name(action)
+            .tooltip_text(tooltip)
+            .css_classes(["flat"])
+            .build();
+        button.update_property(&[gtk::accessible::Property::Label(label)]);
+        button
+    };
+    let top = gtk::Box::builder()
+        .spacing(2)
         .margin_top(6)
         .margin_start(6)
         .margin_end(6)
         .build();
+    top.append(&history_button(
+        "go-previous-symbolic",
+        "win.back",
+        "Back (Alt+Left)",
+        "Back",
+    ));
+    top.append(&history_button(
+        "go-next-symbolic",
+        "win.forward",
+        "Forward (Alt+Right)",
+        "Forward",
+    ));
+    top.append(&search_button);
     let side = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .build();
-    side.append(&search_button);
+    side.append(&top);
     side.append(&scroller);
     side
 }
@@ -354,6 +424,68 @@ fn register_actions(
     }
     app.set_accels_for_action("win.refresh", &["F5", "<Control>r"]);
     app.set_accels_for_action("win.search", &["<Control>k", "<Control>f"]);
+}
+
+/// Back and forward: `Alt+Left` / `Alt+Right`, the browser keys, the side
+/// buttons of a mouse and the two buttons beside Search.
+fn register_history_actions(
+    app: &gtk::Application,
+    window: &gtk::ApplicationWindow,
+    navigator: &Rc<Navigator>,
+    replay: &Replay,
+) {
+    let make = |name: &str, step: Step| {
+        gio::ActionEntry::<gtk::ApplicationWindow>::builder(name)
+            .activate({
+                let (navigator, replay) = (Rc::clone(navigator), Rc::clone(replay));
+                move |_, _, _| navigator.step(step, |place| replay(place))
+            })
+            .build()
+    };
+    window.add_action_entries([make("back", Step::Back), make("forward", Step::Forward)]);
+    app.set_accels_for_action("win.back", &["<Alt>Left", "XF86Back"]);
+    app.set_accels_for_action("win.forward", &["<Alt>Right", "XF86Forward"]);
+
+    // A button is only enabled while there is somewhere to go.
+    let update = {
+        let window = window.clone();
+        let navigator = Rc::clone(navigator);
+        move || {
+            for (name, enabled) in [
+                ("back", navigator.can_go_back()),
+                ("forward", navigator.can_go_forward()),
+            ] {
+                if let Some(action) = window
+                    .lookup_action(name)
+                    .and_downcast::<gio::SimpleAction>()
+                {
+                    action.set_enabled(enabled);
+                }
+            }
+        }
+    };
+    update();
+    navigator.connect_changed(Rc::new(update));
+
+    // Mouse buttons 8 and 9 are "back" and "forward". The gesture never claims
+    // the click, so nothing else is affected.
+    let mouse = gtk::GestureClick::builder()
+        .button(0)
+        .propagation_phase(gtk::PropagationPhase::Capture)
+        .build();
+    mouse.connect_pressed({
+        let window = window.clone();
+        move |gesture, _, _, _| {
+            let name = match gesture.current_button() {
+                8 => "win.back",
+                9 => "win.forward",
+                _ => return,
+            };
+            // Disabled actions do nothing, which is what we want.
+            let _ = WidgetExt::activate_action(&window, name, None);
+        }
+    });
+    window.add_controller(mouse);
 }
 
 /// Starts a scan at launch only when the user has turned that on.
