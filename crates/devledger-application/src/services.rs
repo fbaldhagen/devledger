@@ -5,6 +5,7 @@ use crate::fetch::FetchService;
 use crate::github::GitHubAccountService;
 use crate::history::HistoryService;
 use crate::journal::JournalService;
+use crate::kanban::KanbanService;
 use crate::next_actions::NextActionService;
 use crate::overview::OverviewService;
 use crate::preferences::PreferencesService;
@@ -27,6 +28,7 @@ pub struct AppServices {
     pub journal: JournalService,
     pub decisions: DecisionService,
     pub next_actions: NextActionService,
+    pub kanban: KanbanService,
     pub search: SearchService,
     pub overview: OverviewService,
     pub export: ExportService,

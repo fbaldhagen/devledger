@@ -9,6 +9,7 @@ mod github_api;
 mod github_auth;
 mod history;
 mod journal_store;
+mod kanban_store;
 mod next_action_store;
 mod remote_store;
 mod scanner;
@@ -33,6 +34,7 @@ pub use github_auth::{
 };
 pub use history::{GitHistory, HistorySelection, LogRequest, MAX_LOG_REQUEST, ParentChoice};
 pub use journal_store::{EntrySummary, JournalStore, MAX_NOTES_PER_COMMIT, TagCount};
+pub use kanban_store::KanbanStore;
 pub use next_action_store::{ActionScope, NextActionStore};
 pub use remote_store::{
     ListingUpdate, RemoteInventoryStore, RemoteSyncState, SyncFailure, SyncOutcome,

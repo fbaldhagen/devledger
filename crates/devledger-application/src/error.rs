@@ -33,6 +33,10 @@ pub enum ApplicationError {
     #[error("invalid next action: {0}")]
     NextAction(#[from] devledger_domain::next_actions::NextActionError),
 
+    /// A board, column or task breaks a rule.
+    #[error("invalid board change: {0}")]
+    Kanban(#[from] devledger_domain::kanban::KanbanError),
+
     /// An export or a backup could not be written.
     #[error(transparent)]
     Export(#[from] ExportError),

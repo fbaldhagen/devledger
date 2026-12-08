@@ -14,6 +14,7 @@ use devledger_domain::git::{
     GitRef, GitRemote, GitVersion, RepositorySnapshot, WorkingTreeChanges,
 };
 use devledger_domain::journal::{FollowUp, JournalEntry, JournalEntryId, Tag};
+use devledger_domain::kanban::{Column, ColumnId, Task, TaskId};
 use devledger_domain::next_actions::{NextAction, NextActionId};
 use devledger_domain::projects::{Project, ProjectId, ProjectRepositoryLink};
 use devledger_domain::repositories::{
@@ -26,10 +27,11 @@ use crate::ports::{
     CredentialResult, CredentialStore, DecisionStore, DecisionSummary, DeviceCode, DevicePoll,
     DiscoverySettingsStore, EntrySummary, GitClient, GitError, GitFetch, GitHistory,
     GitHubAccountInfo, GitHubApi, GitHubAuthApi, GitHubError, GitHubResult, GitResult,
-    JournalStore, ListingPage, ListingUpdate, LogRequest, MAX_NOTES_PER_COMMIT, NextActionStore,
-    ParentChoice, PreferencesStore, ProjectLinkStore, ProjectStore, RecentDecision,
-    RemoteInventoryStore, RemoteSyncState, RepositoryListing, RepositoryScanner, RepositoryStore,
-    ScanReport, ScanRequest, SecretToken, StorageKind, StoreError, StoreResult, TagCount,
+    JournalStore, KanbanStore, ListingPage, ListingUpdate, LogRequest, MAX_NOTES_PER_COMMIT,
+    NextActionStore, ParentChoice, PreferencesStore, ProjectLinkStore, ProjectStore,
+    RecentDecision, RemoteInventoryStore, RemoteSyncState, RepositoryListing, RepositoryScanner,
+    RepositoryStore, ScanReport, ScanRequest, SecretToken, StorageKind, StoreError, StoreResult,
+    TagCount,
 };
 
 /// A clock that advances by one millisecond on every read.
@@ -57,6 +59,10 @@ struct State {
     journal: HashMap<JournalEntryId, JournalEntry>,
     decisions: HashMap<DecisionId, Decision>,
     actions: HashMap<NextActionId, NextAction>,
+    /// Every project's columns; a project's columns keep their relative order.
+    columns: Vec<Column>,
+    /// Every task; a column's tasks keep their relative order.
+    tasks: Vec<Task>,
     /// The highest number each project has ever used.
     decision_counters: HashMap<ProjectId, u32>,
 }
@@ -182,6 +188,11 @@ impl RepositoryStore for InMemoryStore {
         for action in state.actions.values_mut() {
             if action.repository == Some(id) {
                 action.repository = None;
+            }
+        }
+        for task in &mut state.tasks {
+            if task.repository == Some(id) {
+                task.repository = None;
             }
         }
         for project in state.projects.values_mut() {
@@ -1043,6 +1054,11 @@ impl JournalStore for InMemoryStore {
                 action.journal_entry = None;
             }
         }
+        for task in &mut state.tasks {
+            if task.journal_entry == Some(id) {
+                task.journal_entry = None;
+            }
+        }
         Ok(())
     }
 
@@ -1231,6 +1247,11 @@ impl DecisionStore for InMemoryStore {
                 action.decision = None;
             }
         }
+        for task in &mut state.tasks {
+            if task.decision == Some(id) {
+                task.decision = None;
+            }
+        }
         Ok(())
     }
 
@@ -1413,4 +1434,215 @@ fn belongs_to(entry: &JournalEntry, project: ProjectId, linked: &[RepositoryId])
         || entry
             .repository
             .is_some_and(|repository| linked.contains(&repository))
+}
+
+impl InMemoryStore {
+    fn task_links_exist(state: &State, task: &Task) -> bool {
+        task.repository
+            .is_none_or(|id| state.repositories.contains_key(&id))
+            && task
+                .journal_entry
+                .is_none_or(|id| state.journal.contains_key(&id))
+            && task
+                .decision
+                .is_none_or(|id| state.decisions.contains_key(&id))
+    }
+
+    /// The tasks of a column, in order, as ids.
+    fn column_task_ids(state: &State, column: ColumnId) -> Vec<TaskId> {
+        state
+            .tasks
+            .iter()
+            .filter(|t| t.column == column)
+            .map(|t| t.id)
+            .collect()
+    }
+}
+
+impl KanbanStore for InMemoryStore {
+    fn seed_columns(&self, project: ProjectId, columns: &[Column]) -> StoreResult<bool> {
+        let mut state = self.state();
+        if !state.projects.contains_key(&project) {
+            return Err(StoreError::Conflict {
+                reason: "the project does not exist",
+            });
+        }
+        if state.columns.iter().any(|c| c.project == project) {
+            return Ok(false);
+        }
+        state.columns.extend(columns.iter().cloned());
+        Ok(true)
+    }
+
+    fn list_columns(&self, project: ProjectId) -> StoreResult<Vec<Column>> {
+        Ok(self
+            .state()
+            .columns
+            .iter()
+            .filter(|c| c.project == project)
+            .cloned()
+            .collect())
+    }
+
+    fn get_column(&self, id: ColumnId) -> StoreResult<Option<Column>> {
+        Ok(self.state().columns.iter().find(|c| c.id == id).cloned())
+    }
+
+    fn insert_column(&self, column: &Column) -> StoreResult<()> {
+        let mut state = self.state();
+        if !state.projects.contains_key(&column.project) {
+            return Err(StoreError::Conflict {
+                reason: "the project does not exist",
+            });
+        }
+        let taken = state
+            .columns
+            .iter()
+            .any(|c| c.project == column.project && c.name == column.name);
+        if taken {
+            return Err(StoreError::Conflict {
+                reason: "a column with that name exists",
+            });
+        }
+        state.columns.push(column.clone());
+        Ok(())
+    }
+
+    fn update_column(&self, column: &Column) -> StoreResult<()> {
+        let mut state = self.state();
+        let taken = state
+            .columns
+            .iter()
+            .any(|c| c.id != column.id && c.project == column.project && c.name == column.name);
+        let Some(slot) = state.columns.iter().position(|c| c.id == column.id) else {
+            return Err(StoreError::NotFound { entity: "column" });
+        };
+        if taken {
+            return Err(StoreError::Conflict {
+                reason: "a column with that name exists",
+            });
+        }
+        let stored = &mut state.columns[slot];
+        stored.name = column.name.clone();
+        stored.updated_at = column.updated_at;
+        Ok(())
+    }
+
+    fn move_column(&self, id: ColumnId, index: usize) -> StoreResult<()> {
+        let mut state = self.state();
+        let Some(project) = state.columns.iter().find(|c| c.id == id).map(|c| c.project) else {
+            return Err(StoreError::NotFound { entity: "column" });
+        };
+        let slots: Vec<usize> = (0..state.columns.len())
+            .filter(|&i| state.columns[i].project == project)
+            .collect();
+        let mut order: Vec<ColumnId> = slots.iter().map(|&i| state.columns[i].id).collect();
+        crate::kanban::place(&mut order, id, index);
+        let before = state.columns.clone();
+        for (slot, id) in slots.into_iter().zip(order) {
+            if let Some(column) = before.iter().find(|c| c.id == id) {
+                state.columns[slot] = column.clone();
+            }
+        }
+        Ok(())
+    }
+
+    fn delete_column(&self, id: ColumnId) -> StoreResult<()> {
+        let mut state = self.state();
+        if state.tasks.iter().any(|t| t.column == id) {
+            return Err(StoreError::Conflict {
+                reason: "the column still holds tasks",
+            });
+        }
+        let before = state.columns.len();
+        state.columns.retain(|c| c.id != id);
+        if state.columns.len() == before {
+            return Err(StoreError::NotFound { entity: "column" });
+        }
+        Ok(())
+    }
+
+    fn list_tasks(&self, project: ProjectId) -> StoreResult<Vec<Task>> {
+        let state = self.state();
+        Ok(state
+            .columns
+            .iter()
+            .filter(|c| c.project == project)
+            .flat_map(|c| state.tasks.iter().filter(move |t| t.column == c.id))
+            .cloned()
+            .collect())
+    }
+
+    fn get_task(&self, id: TaskId) -> StoreResult<Option<Task>> {
+        Ok(self.state().tasks.iter().find(|t| t.id == id).cloned())
+    }
+
+    fn insert_task(&self, task: &Task) -> StoreResult<()> {
+        let mut state = self.state();
+        let column_exists = state.columns.iter().any(|c| c.id == task.column);
+        if !column_exists || !Self::task_links_exist(&state, task) {
+            return Err(StoreError::Conflict {
+                reason: "something the task refers to does not exist",
+            });
+        }
+        state.tasks.push(task.clone());
+        Ok(())
+    }
+
+    fn update_task(&self, task: &Task) -> StoreResult<()> {
+        let mut state = self.state();
+        let Some(slot) = state.tasks.iter().position(|t| t.id == task.id) else {
+            return Err(StoreError::NotFound { entity: "task" });
+        };
+        if !Self::task_links_exist(&state, task) {
+            return Err(StoreError::Conflict {
+                reason: "something the task refers to does not exist",
+            });
+        }
+        let column = state.tasks[slot].column;
+        state.tasks[slot] = Task {
+            column,
+            ..task.clone()
+        };
+        Ok(())
+    }
+
+    fn move_task(&self, id: TaskId, column: ColumnId, index: usize) -> StoreResult<()> {
+        let mut state = self.state();
+        let Some(slot) = state.tasks.iter().position(|t| t.id == id) else {
+            return Err(StoreError::NotFound { entity: "task" });
+        };
+        if !state.columns.iter().any(|c| c.id == column) {
+            return Err(StoreError::Conflict {
+                reason: "the column does not exist",
+            });
+        }
+        let mut task = state.tasks.remove(slot);
+        task.column = column;
+        state.tasks.push(task);
+        let mut order = Self::column_task_ids(&state, column);
+        crate::kanban::place(&mut order, id, index);
+        let mut moved: Vec<Task> = Vec::new();
+        for id in order {
+            if let Some(slot) = state.tasks.iter().position(|t| t.id == id) {
+                moved.push(state.tasks.remove(slot));
+            }
+        }
+        state.tasks.extend(moved);
+        Ok(())
+    }
+
+    fn delete_task(&self, id: TaskId) -> StoreResult<()> {
+        let mut state = self.state();
+        let before = state.tasks.len();
+        state.tasks.retain(|t| t.id != id);
+        if state.tasks.len() == before {
+            return Err(StoreError::NotFound { entity: "task" });
+        }
+        Ok(())
+    }
+
+    fn decision_project(&self, decision: DecisionId) -> StoreResult<Option<ProjectId>> {
+        Ok(self.state().decisions.get(&decision).map(|d| d.project))
+    }
 }

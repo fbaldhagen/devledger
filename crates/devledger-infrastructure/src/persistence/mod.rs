@@ -13,6 +13,7 @@ mod discovery;
 mod error;
 mod export;
 mod journal;
+mod kanban;
 mod links;
 mod migrations;
 mod next_actions;
