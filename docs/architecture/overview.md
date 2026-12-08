@@ -173,3 +173,15 @@ a link). The window records the sidebar's section changes and every jump to an
 item, and replays a place through the same code a search result uses. A step
 that a view refuses (something is being edited) leaves the position unchanged.
 The logic has no widgets and is unit-tested.
+
+## Kanban boards
+
+See [ADR 0025](../decisions/0025-kanban-boards.md). `domain/src/kanban/` has
+`Column`, `Task` and their validated fields; `application/src/kanban/` has
+`KanbanService` (rules: unique column names, at most 12 columns, no deleting a
+non-empty or last column, same-project moves and decisions) and the pure
+`place` function every move uses; `ports/kanban_store.rs` is the port (order is
+its contract) and `infrastructure/src/persistence/kanban.rs` the SQLite
+adapter (migration 0009). `ui/src/board.rs` is the pure presentation logic
+(move options, link labels, task-form drop-downs); `ui/src/views/board.rs` is
+the view.
