@@ -13,7 +13,7 @@ pub fn placeholder(section: Section) -> gtk::Widget {
         Section::Settings => {
             "Repository discovery, GitHub sign-in and synchronisation preferences will appear here."
         }
-        Section::Projects | Section::Repositories => "",
+        Section::Projects | Section::Repositories | Section::Board => "",
     };
     status_page(
         first_available(section.icon_candidates()),

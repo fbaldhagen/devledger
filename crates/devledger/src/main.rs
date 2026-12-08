@@ -11,6 +11,7 @@ use devledger_application::fetch::FetchService;
 use devledger_application::github::GitHubAccountService;
 use devledger_application::history::HistoryService;
 use devledger_application::journal::JournalService;
+use devledger_application::kanban::KanbanService;
 use devledger_application::next_actions::NextActionService;
 use devledger_application::overview::OverviewService;
 use devledger_application::ports::{Clock, CredentialStore, GitHubApi, GitHubAuthApi};
@@ -114,6 +115,7 @@ fn build_services(
         journal: JournalService::new(store.clone(), clock.clone()),
         decisions: DecisionService::new(store.clone(), clock.clone()),
         next_actions: NextActionService::new(store.clone(), clock.clone()),
+        kanban: KanbanService::new(store.clone(), clock.clone()),
         search: SearchService::new(store.clone()),
         export: ExportService::new(
             store.clone(),

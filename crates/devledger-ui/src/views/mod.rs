@@ -1,6 +1,7 @@
 //! The content views behind each navigation section.
 
 mod backup_section;
+mod board;
 mod decisions;
 mod github_section;
 mod journal;
@@ -11,6 +12,7 @@ mod projects;
 mod repositories;
 mod settings;
 
+pub use board::BoardView;
 pub use decisions::DecisionsView;
 pub use journal::JournalView;
 use next_actions::{NextActionsPanel, PanelContext, compact};

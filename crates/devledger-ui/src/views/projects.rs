@@ -22,6 +22,9 @@ use crate::context::UiContext;
 use crate::errors::user_message;
 use crate::format;
 
+/// Opens a project's Kanban board.
+type OpenBoard = Rc<dyn Fn(ProjectId)>;
+
 const NO_SELECTION: &str = "none";
 const DETAIL: &str = "detail";
 
@@ -48,6 +51,8 @@ struct Inner {
     /// be archived, so the archived projects are shown once and tried again.
     focusing: Cell<bool>,
     selected: Cell<Option<ProjectId>>,
+    /// Opens a project's Kanban board (the window supplies it).
+    open_board: RefCell<Option<OpenBoard>>,
     current: RefCell<Option<ProjectDetail>>,
     list_generation: Cell<u64>,
     detail_generation: Cell<u64>,
@@ -87,6 +92,7 @@ impl ProjectsView {
                 .build(),
             focusing: Cell::new(false),
             selected: Cell::new(None),
+            open_board: RefCell::new(None),
             current: RefCell::new(None),
             list_generation: Cell::new(0),
             detail_generation: Cell::new(0),
@@ -103,6 +109,11 @@ impl ProjectsView {
     /// Lets the project overview open notes, decisions and checkouts.
     pub fn connect_overview(&self, navigate: Navigate, open_checkout: OpenCheckout) {
         self.inner.pane.overview.connect(navigate, open_checkout);
+    }
+
+    /// Lets the project detail open the project's board.
+    pub fn connect_open_board(&self, open: OpenBoard) {
+        *self.inner.open_board.borrow_mut() = Some(open);
     }
 
     pub fn reload(&self) {
@@ -181,6 +192,15 @@ impl Inner {
         this.pane.link_button.connect_clicked({
             let this = Rc::clone(this);
             move |_| this.link_repository()
+        });
+        this.pane.board_button.connect_clicked({
+            let this = Rc::clone(this);
+            move |_| {
+                let open = this.open_board.borrow().clone();
+                if let (Some(open), Some(id)) = (open, this.selected.get()) {
+                    open(id);
+                }
+            }
         });
     }
 
@@ -295,6 +315,8 @@ impl Inner {
             format::timestamp(project.created_at),
             format::timestamp(project.updated_at)
         ));
+        // A board is for a project that is in use.
+        pane.board_button.set_sensitive(!project.is_archived());
         pane.archive_button.set_label(if project.is_archived() {
             "Restore"
         } else {
@@ -592,6 +614,7 @@ struct DetailPane {
     meta: gtk::Label,
     edit_button: gtk::Button,
     archive_button: gtk::Button,
+    board_button: gtk::Button,
     link_button: gtk::Button,
     links: gtk::ListBox,
     links_frame: gtk::Frame,
@@ -628,8 +651,10 @@ impl DetailPane {
         let edit_button = gtk::Button::with_label("Edit…");
         let archive_button = gtk::Button::with_label("Archive");
         let actions = gtk::Box::builder().spacing(6).build();
+        let board_button = gtk::Button::with_label("Open Board");
         actions.append(&edit_button);
         actions.append(&archive_button);
+        actions.append(&board_button);
 
         let link_button = gtk::Button::with_label("Link Repository…");
         let heading_row = gtk::Box::builder().spacing(8).build();
@@ -697,6 +722,7 @@ impl DetailPane {
             meta,
             edit_button,
             archive_button,
+            board_button,
             link_button,
             links,
             links_frame,

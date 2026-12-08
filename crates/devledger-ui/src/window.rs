@@ -4,6 +4,7 @@ use std::rc::Rc;
 use devledger_application::AppServices;
 use devledger_application::ports::SearchTarget;
 use devledger_domain::journal::{EntryInput, JournalEntryId};
+use devledger_domain::projects::ProjectId;
 use devledger_domain::repositories::LocalCheckoutId;
 use gtk4 as gtk;
 use gtk4::prelude::*;
@@ -19,7 +20,8 @@ use crate::remote::RemoteRefreshController;
 use crate::scan::ScanController;
 use crate::search_palette;
 use crate::views::{
-    DecisionsView, JournalView, OverviewView, ProjectsView, RepositoriesView, SettingsView,
+    BoardView, DecisionsView, JournalView, OverviewView, ProjectsView, RepositoriesView,
+    SettingsView,
 };
 
 const DEFAULT_WINDOW_SIZE: (i32, i32) = (1400, 820);
@@ -67,6 +69,7 @@ pub fn build(
     let settings = SettingsView::new(&ctx, &scan, &remote_refresh);
     let journal = Rc::new(JournalView::new(&ctx));
     let decisions = Rc::new(DecisionsView::new(&ctx));
+    let board = Rc::new(BoardView::new(&ctx));
 
     let pages = gtk::Stack::builder().hexpand(true).vexpand(true).build();
     for section in Section::ALL {
@@ -76,6 +79,7 @@ pub fn build(
             Section::Settings => settings.widget().clone().upcast(),
             Section::Journal => journal.widget().clone().upcast(),
             Section::Decisions => decisions.widget().clone().upcast(),
+            Section::Board => board.widget().clone().upcast(),
             Section::GitExplorer => explorer.widget().clone().upcast(),
             Section::Overview => overview.widget().clone().upcast(),
         };
@@ -88,6 +92,7 @@ pub fn build(
         let (projects, repositories) = (Rc::clone(&projects), Rc::clone(&repositories));
         let (journal, decisions) = (Rc::clone(&journal), Rc::clone(&decisions));
         let (explorer, overview) = (Rc::clone(&explorer), Rc::clone(&overview));
+        let board = Rc::clone(&board);
         move |section, force| {
             pages.set_visible_child_name(section.id());
             // Data is refreshed every time a section is entered.
@@ -97,6 +102,7 @@ pub fn build(
                 Section::Settings => settings.reload(),
                 Section::Journal => journal.reload(),
                 Section::Decisions => decisions.reload(),
+                Section::Board => board.reload(),
                 // Re-reading a repository is heavier, so only on request.
                 Section::GitExplorer if force => explorer.refresh(),
                 Section::GitExplorer => explorer.reload(),
@@ -154,6 +160,8 @@ pub fn build(
         &navigator,
     );
     journal.connect_navigate(Rc::clone(&navigate));
+    board.connect_navigate(Rc::clone(&navigate));
+    projects.connect_open_board(open_board(&sidebar_slot, &board));
     projects.connect_overview(Rc::clone(&navigate), Rc::clone(&open_in_explorer));
     overview.connect(Rc::clone(&navigate), open_in_explorer);
     explorer.connect_notes(
@@ -242,6 +250,22 @@ fn search_navigation(
         }
     });
     (navigate, replay)
+}
+
+/// Opens a project's board: it becomes the board's project and the Board
+/// section is shown (which reads it).
+fn open_board(
+    sidebar_slot: &Rc<RefCell<Option<gtk::ListBox>>>,
+    board: &Rc<BoardView>,
+) -> Rc<dyn Fn(ProjectId)> {
+    let sidebar_slot = Rc::clone(sidebar_slot);
+    let board = Rc::clone(board);
+    Rc::new(move |project| {
+        board.select(project);
+        if let Some(sidebar) = sidebar_slot.borrow().as_ref() {
+            select_section(sidebar, Section::Board);
+        }
+    })
 }
 
 /// Opening a journal entry from a link is the same as opening it from a

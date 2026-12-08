@@ -16,7 +16,7 @@ pub struct ActionRow {
 }
 
 /// The first line of a description, shortened for a list row.
-fn first_line(text: &str) -> String {
+pub(crate) fn first_line(text: &str) -> String {
     const LIMIT: usize = 90;
     let line = text.lines().map(str::trim).find(|l| !l.is_empty());
     match line {
