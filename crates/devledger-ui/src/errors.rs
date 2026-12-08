@@ -8,6 +8,7 @@ use devledger_domain::common::NameError;
 use devledger_domain::common::PathError;
 use devledger_domain::decisions::DecisionError;
 use devledger_domain::journal::JournalError;
+use devledger_domain::kanban::KanbanError;
 use devledger_domain::next_actions::NextActionError;
 
 use crate::text::sentence;
@@ -30,6 +31,50 @@ fn next_action_message(error: &NextActionError) -> String {
             "The description contains a NUL character, which cannot be stored.".to_owned()
         }
         NextActionError::DecisionInOtherProject => {
+            "That decision belongs to a different project.".to_owned()
+        }
+    }
+}
+
+/// What to tell the person when a board, column or task cannot be changed.
+fn kanban_message(error: &KanbanError) -> String {
+    match error {
+        KanbanError::EmptyColumnName => "Give the column a name.".to_owned(),
+        KanbanError::ColumnNameTooLong { max } => {
+            format!("The column name is too long. Use at most {max} characters.")
+        }
+        KanbanError::ColumnNameControlCharacters => {
+            "The column name must be a single line without control characters.".to_owned()
+        }
+        KanbanError::DuplicateColumnName => {
+            "This board already has a column with that name.".to_owned()
+        }
+        KanbanError::TooManyColumns { max } => {
+            format!("A board can have at most {max} columns.")
+        }
+        KanbanError::ColumnNotEmpty => {
+            "Move or delete this column’s tasks first; only an empty column can be deleted."
+                .to_owned()
+        }
+        KanbanError::LastColumn => "A board needs at least one column.".to_owned(),
+        KanbanError::ColumnInOtherProject => {
+            "That column belongs to a different project.".to_owned()
+        }
+        KanbanError::EmptyTitle => "Give the task a title.".to_owned(),
+        KanbanError::TitleTooLong { max } => {
+            format!("The title is too long. Use at most {max} characters.")
+        }
+        KanbanError::TitleControlCharacters => {
+            "The title must be a single line without control characters.".to_owned()
+        }
+        KanbanError::DescriptionTooLarge { max } => format!(
+            "The description is too large. The limit is {} KiB.",
+            max / 1024
+        ),
+        KanbanError::DescriptionNul => {
+            "The description contains a NUL character, which cannot be stored.".to_owned()
+        }
+        KanbanError::DecisionInOtherProject => {
             "That decision belongs to a different project.".to_owned()
         }
     }
@@ -121,6 +166,7 @@ pub fn user_message(error: &ApplicationError) -> String {
         ApplicationError::Journal(error) => journal_message(error),
         ApplicationError::Decision(error) => decision_message(error),
         ApplicationError::NextAction(error) => next_action_message(error),
+        ApplicationError::Kanban(error) => kanban_message(error),
         ApplicationError::Export(error) => export_message(error),
         ApplicationError::Git(error) => sentence(&error.to_string()),
         ApplicationError::GitHub(error) => github_message(error),
@@ -259,6 +305,41 @@ mod tests {
             "each problem reads differently"
         );
         assert!(messages[3].contains("1024 KiB"), "{}", messages[3]);
+    }
+
+    #[test]
+    fn every_board_problem_gets_a_specific_sentence() {
+        let problems = [
+            KanbanError::EmptyColumnName,
+            KanbanError::ColumnNameTooLong { max: 40 },
+            KanbanError::ColumnNameControlCharacters,
+            KanbanError::DuplicateColumnName,
+            KanbanError::TooManyColumns { max: 12 },
+            KanbanError::ColumnNotEmpty,
+            KanbanError::LastColumn,
+            KanbanError::ColumnInOtherProject,
+            KanbanError::EmptyTitle,
+            KanbanError::TitleTooLong { max: 200 },
+            KanbanError::TitleControlCharacters,
+            KanbanError::DescriptionTooLarge { max: 16_384 },
+            KanbanError::DescriptionNul,
+            KanbanError::DecisionInOtherProject,
+        ];
+        let messages: Vec<String> = problems
+            .into_iter()
+            .map(|p| user_message(&ApplicationError::Kanban(p)))
+            .collect();
+        for message in &messages {
+            assert!(!message.contains("invalid board change"), "{message}");
+        }
+        let unique: std::collections::HashSet<_> = messages.iter().collect();
+        assert_eq!(
+            unique.len(),
+            messages.len(),
+            "each problem has its own words"
+        );
+        assert!(messages.iter().any(|m| m.contains("40")));
+        assert!(messages.iter().any(|m| m.contains("12")));
     }
 
     #[test]

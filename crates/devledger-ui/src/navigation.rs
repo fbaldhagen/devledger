@@ -9,17 +9,19 @@ pub enum Section {
     GitExplorer,
     Journal,
     Decisions,
+    Board,
     Settings,
 }
 
 impl Section {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Overview,
         Self::Projects,
         Self::Repositories,
         Self::GitExplorer,
         Self::Journal,
         Self::Decisions,
+        Self::Board,
         Self::Settings,
     ];
 
@@ -33,6 +35,7 @@ impl Section {
             Self::GitExplorer => "git-explorer",
             Self::Journal => "journal",
             Self::Decisions => "decisions",
+            Self::Board => "board",
             Self::Settings => "settings",
         }
     }
@@ -46,6 +49,7 @@ impl Section {
             Self::GitExplorer => "Git Explorer",
             Self::Journal => "Journal",
             Self::Decisions => "Decisions",
+            Self::Board => "Board",
             Self::Settings => "Settings",
         }
     }
@@ -72,6 +76,12 @@ impl Section {
                 "emblem-documents-symbolic",
             ],
             Self::Decisions => &["emblem-important-symbolic", "dialog-information-symbolic"],
+            Self::Board => &[
+                "view-column-symbolic",
+                "view-continuous-symbolic",
+                "view-grid-symbolic",
+                "view-list-symbolic",
+            ],
             Self::Settings => &[
                 "preferences-system-symbolic",
                 "applications-system-symbolic",
@@ -94,7 +104,7 @@ impl Section {
             .unwrap_or(0)
     }
 
-    /// Keyboard accelerator that jumps to this section (`Ctrl+1` ... `Ctrl+7`).
+    /// Keyboard accelerator that jumps to this section (`Ctrl+1` ... `Ctrl+8`).
     #[must_use]
     pub fn accelerator(self) -> String {
         format!("<Control>{}", self.index() + 1)
@@ -118,11 +128,11 @@ mod tests {
     }
 
     #[test]
-    fn accelerators_are_ctrl_1_to_7_in_order() {
+    fn accelerators_are_ctrl_1_to_8_in_order() {
         let accels: Vec<_> = Section::ALL.iter().map(|s| s.accelerator()).collect();
         assert_eq!(accels.first().map(String::as_str), Some("<Control>1"));
-        assert_eq!(accels.last().map(String::as_str), Some("<Control>7"));
-        assert_eq!(accels.iter().collect::<HashSet<_>>().len(), 7);
+        assert_eq!(accels.last().map(String::as_str), Some("<Control>8"));
+        assert_eq!(accels.iter().collect::<HashSet<_>>().len(), 8);
     }
 
     #[test]
@@ -146,6 +156,7 @@ mod tests {
                 "Git Explorer",
                 "Journal",
                 "Decisions",
+                "Board",
                 "Settings"
             ]
         );
