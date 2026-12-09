@@ -128,6 +128,7 @@ pub fn build(
     let main = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .build();
+    main.add_css_class("dl-canvas");
     main.append(banner.widget());
     main.append(&pages);
 
@@ -304,11 +305,29 @@ fn side_panel(sidebar: &gtk::ListBox) -> gtk::Box {
         .hscrollbar_policy(gtk::PolicyType::Never)
         .vexpand(true)
         .build();
+    let search_label = gtk::Box::builder().spacing(6).build();
+    search_label.append(&gtk::Image::from_icon_name(first_available(&[
+        "edit-find-symbolic",
+        "system-search-symbolic",
+    ])));
+    search_label.append(
+        &gtk::Label::builder()
+            .label("Search…")
+            .xalign(0.0)
+            .hexpand(true)
+            .build(),
+    );
+    search_label.append(
+        &gtk::Label::builder()
+            .label("Ctrl+K")
+            .css_classes(["dl-meta"])
+            .build(),
+    );
     let search_button = gtk::Button::builder()
-        .label("Search…")
+        .child(&search_label)
         .action_name("win.search")
         .tooltip_text("Search everything (Ctrl+K)")
-        .css_classes(["flat"])
+        .css_classes(["dl-search"])
         .hexpand(true)
         .build();
     let history_button = |icon: &str, action: &str, tooltip: &str, label: &str| {
@@ -340,8 +359,10 @@ fn side_panel(sidebar: &gtk::ListBox) -> gtk::Box {
         "Forward",
     ));
     top.append(&search_button);
+    top.add_css_class("dl-sidebar-top");
     let side = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
+        .css_classes(["dl-sidebar"])
         .build();
     side.append(&top);
     side.append(&scroller);
@@ -353,12 +374,35 @@ fn build_sidebar() -> gtk::ListBox {
         .selection_mode(gtk::SelectionMode::Single)
         .css_classes(["navigation-sidebar"])
         .build();
+    // Group headings and the rule above Settings are drawn by the list
+    // itself, so they never become rows (and never shift a row's index).
+    sidebar.set_header_func(|row, _| {
+        let section = section_of_row(row);
+        let header: Option<gtk::Widget> = match section {
+            Some(section) if section.group_title().is_some() => Some(
+                gtk::Label::builder()
+                    .label(section.group_title().unwrap_or_default())
+                    .xalign(0.0)
+                    .css_classes(["dl-nav-group"])
+                    .build()
+                    .upcast(),
+            ),
+            Some(section) if section.is_set_apart() => Some(
+                gtk::Separator::builder()
+                    .css_classes(["dl-nav-rule"])
+                    .build()
+                    .upcast(),
+            ),
+            _ => None,
+        };
+        row.set_header(header.as_ref());
+    });
 
     for section in Section::ALL {
         let row = gtk::Box::builder()
             .spacing(10)
-            .margin_top(6)
-            .margin_bottom(6)
+            .margin_top(7)
+            .margin_bottom(7)
             .margin_start(8)
             .margin_end(8)
             .tooltip_text(format!("{} ({})", section.title(), shortcut_hint(section)))

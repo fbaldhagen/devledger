@@ -165,8 +165,8 @@ fn menu_index<T: PartialEq + Copy>(items: &[(T, String)], wanted: Option<T>) -> 
 
 impl Reader {
     fn new(ctx: &UiContext) -> Self {
-        let title = label(&["title-2"]);
-        let meta = label(&["dim-label", "caption"]);
+        let title = label(&["dl-detail-title"]);
+        let meta = label(&["dl-meta"]);
 
         let content = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
@@ -176,7 +176,8 @@ impl Reader {
         for field in TextField::ALL {
             let root = gtk::Box::builder()
                 .orientation(gtk::Orientation::Vertical)
-                .spacing(2)
+                .spacing(4)
+                .css_classes(["dl-paper"])
                 .build();
             root.append(&heading(decisions::section_label(field)));
             let body = markdown(ctx);
@@ -192,6 +193,7 @@ impl Reader {
             .orientation(gtk::Orientation::Vertical)
             .spacing(2)
             .build();
+        related.add_css_class("dl-paper");
         related.append(&heading("Related journal entries"));
         let related_list = label(&[]);
         related.append(&related_list);
@@ -394,21 +396,11 @@ impl DecisionsView {
         let status_filter = dropdown(&status_options);
         status_filter.update_property(&[gtk::accessible::Property::Label("Filter by status")]);
 
-        let filters = gtk::Box::builder()
-            .spacing(6)
-            .margin_start(8)
-            .margin_end(8)
-            .margin_top(8)
-            .build();
-        filters.append(&new_button);
-        filters.append(&project_filter);
-        filters.append(&status_filter);
-        let left = gtk::Box::builder()
-            .orientation(gtk::Orientation::Vertical)
-            .spacing(6)
-            .build();
-        left.append(&filters);
-        left.append(list.widget());
+        // The new button sits beside the search box, the filters under it.
+        list.toolbar().append(&new_button);
+        list.add_secondary(&project_filter);
+        list.add_secondary(&status_filter);
+        let left = list.widget().clone();
 
         let reader = Reader::new(ctx);
         let editor = Editor::new(ctx);

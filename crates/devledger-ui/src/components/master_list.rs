@@ -120,26 +120,23 @@ impl<T: 'static> MasterList<T> {
             .placeholder_text(config.search_placeholder)
             .hexpand(true)
             .build();
-        let toolbar = gtk::Box::builder()
-            .spacing(6)
-            .margin_start(8)
-            .margin_end(8)
-            .build();
+        let toolbar = gtk::Box::builder().spacing(6).build();
         toolbar.append(&search);
 
         let root = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
-            .spacing(6)
+            .css_classes(["dl-list-pane"])
             .build();
-        root.set_margin_top(8);
-        let secondary = gtk::Box::builder()
+        let secondary = gtk::Box::builder().spacing(6).visible(false).build();
+        // One tinted band holds the search box and any filters under it.
+        let header = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
             .spacing(6)
-            .margin_start(8)
-            .margin_end(8)
-            .visible(false)
+            .css_classes(["dl-list-toolbar"])
             .build();
-        root.append(&toolbar);
-        root.append(&secondary);
+        header.append(&toolbar);
+        header.append(&secondary);
+        root.append(&header);
         root.append(state.widget());
 
         let this = Rc::new(Self {
@@ -300,6 +297,7 @@ fn row_factory<T: 'static>(
         let title = gtk::Label::builder()
             .xalign(0.0)
             .ellipsize(title_ellipsis)
+            .css_classes(["dl-row-title"])
             .build();
         let subtitle = gtk::Label::builder()
             .xalign(0.0)
@@ -309,8 +307,8 @@ fn row_factory<T: 'static>(
         let content = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .spacing(2)
-            .margin_top(6)
-            .margin_bottom(6)
+            .margin_top(8)
+            .margin_bottom(8)
             .margin_start(8)
             .margin_end(8)
             .build();

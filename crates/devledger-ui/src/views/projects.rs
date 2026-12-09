@@ -12,9 +12,9 @@ use gtk4::prelude::*;
 
 use super::overview::{Navigate, OpenCheckout};
 use super::{
-    NextActionsPanel, PanelContext, ProjectOverviewPanel, clear_list, heading, parent_window,
-    remote_summary,
+    NextActionsPanel, PanelContext, ProjectOverviewPanel, clear_list, parent_window, remote_summary,
 };
+use crate::components::Card;
 use crate::components::{
     FieldSpec, FormSpec, MasterList, MasterListConfig, RowContent, present_form, status_page,
 };
@@ -624,18 +624,19 @@ struct DetailPane {
 }
 
 impl DetailPane {
+    #[allow(clippy::too_many_lines)] // one place that builds the whole pane
     fn new(ctx: &UiContext) -> Self {
         let title = gtk::Label::builder()
             .xalign(0.0)
             .hexpand(true)
             .wrap(true)
             .selectable(true)
-            .css_classes(["title-2"])
+            .css_classes(["dl-detail-title"])
             .build();
         let badge = gtk::Label::builder()
             .label("Archived")
             .valign(gtk::Align::Center)
-            .css_classes(["dim-label"])
+            .css_classes(["dl-chip", "sev-attention"])
             .visible(false)
             .build();
         let description = gtk::Label::builder()
@@ -645,7 +646,7 @@ impl DetailPane {
             .build();
         let meta = gtk::Label::builder()
             .xalign(0.0)
-            .css_classes(["dim-label", "caption"])
+            .css_classes(["dl-meta"])
             .build();
 
         let edit_button = gtk::Button::with_label("Edit…");
@@ -657,46 +658,58 @@ impl DetailPane {
         actions.append(&board_button);
 
         let link_button = gtk::Button::with_label("Link Repository…");
-        let heading_row = gtk::Box::builder().spacing(8).build();
-        heading_row.append(&heading("Repositories"));
-        heading_row.append(&link_button);
+        let repositories = Card::plain("Repositories", None);
+        repositories.add_action(&link_button);
 
         let links = gtk::ListBox::builder()
             .selection_mode(gtk::SelectionMode::None)
             .build();
-        let links_frame = gtk::Frame::builder().child(&links).build();
+        let links_frame = gtk::Frame::builder()
+            .child(&links)
+            .css_classes(["dl-bare"])
+            .build();
         let no_links = gtk::Label::builder()
             .label("No repositories linked yet.")
             .xalign(0.0)
-            .css_classes(["dim-label"])
+            .css_classes(["dl-meta", "dl-card-note"])
             .build();
+        repositories.append(&no_links);
+        repositories.append(&links_frame);
 
         let title_row = gtk::Box::builder().spacing(8).build();
         title_row.append(&title);
         title_row.append(&badge);
 
-        let content = gtk::Box::builder()
+        // A header band with the project's own facts, then cards for what
+        // belongs to it.
+        let header = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
-            .spacing(12)
-            .margin_top(18)
+            .spacing(8)
+            .css_classes(["dl-detail-header"])
+            .build();
+        header.append(&title_row);
+        header.append(&description);
+        header.append(&meta);
+        header.append(&actions);
+        let body = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(16)
+            .margin_top(16)
             .margin_bottom(18)
             .margin_start(18)
             .margin_end(18)
             .build();
-        content.append(&title_row);
-        content.append(&description);
-        content.append(&meta);
-        content.append(&actions);
-        content.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-        content.append(&heading_row);
-        content.append(&no_links);
-        content.append(&links_frame);
-        content.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+        body.append(repositories.widget());
         let overview = ProjectOverviewPanel::new(ctx);
-        content.append(overview.widget());
-        content.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+        body.append(overview.widget());
         let actions = NextActionsPanel::new(ctx);
-        content.append(actions.widget());
+        body.append(actions.widget());
+        let content = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .css_classes(["dl-canvas"])
+            .build();
+        content.append(&header);
+        content.append(&body);
 
         let root = gtk::Stack::builder().hexpand(true).vexpand(true).build();
         root.add_named(

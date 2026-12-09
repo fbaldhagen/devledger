@@ -195,14 +195,16 @@ impl Reader {
             .orientation(gtk::Orientation::Vertical)
             .spacing(6)
             .build();
-        let title = label(&["title-2"]);
-        let meta = label(&["dim-label", "caption"]);
-        let tags = label(&["caption"]);
+        let title = label(&["dl-detail-title"]);
+        let meta = label(&["dl-meta"]);
+        let tags = label(&["dl-meta"]);
         root.append(&title);
         root.append(&meta);
         root.append(&tags);
         root.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-        root.append(&scrolled(body.widget()));
+        let paper = scrolled(body.widget());
+        paper.add_css_class("dl-paper");
+        root.append(&paper);
         let mention_heading = label(&["dim-label", "caption"]);
         let mention_links = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
@@ -417,21 +419,11 @@ impl JournalView {
             "Filter by follow-up status",
         )]);
 
-        let filters = gtk::Box::builder()
-            .spacing(6)
-            .margin_start(8)
-            .margin_end(8)
-            .margin_top(8)
-            .build();
-        filters.append(&new_button);
-        filters.append(&tag_filter);
-        filters.append(&follow_filter);
-        let left = gtk::Box::builder()
-            .orientation(gtk::Orientation::Vertical)
-            .spacing(6)
-            .build();
-        left.append(&filters);
-        left.append(list.widget());
+        // The new button sits beside the search box, the filters under it.
+        list.toolbar().append(&new_button);
+        list.add_secondary(&tag_filter);
+        list.add_secondary(&follow_filter);
+        let left = list.widget().clone();
 
         let reader = Reader::new(ctx);
         let editor = Editor::new(ctx);

@@ -54,6 +54,23 @@ impl Section {
         }
     }
 
+    /// The small heading shown above this section in the sidebar when it
+    /// starts a group of related sections. Overview stands alone at the top.
+    #[must_use]
+    pub const fn group_title(self) -> Option<&'static str> {
+        match self {
+            Self::Projects => Some("WORKSPACE"),
+            Self::Journal => Some("ENGINEERING MEMORY"),
+            _ => None,
+        }
+    }
+
+    /// True when a rule is drawn above this section to set it apart.
+    #[must_use]
+    pub const fn is_set_apart(self) -> bool {
+        matches!(self, Self::Settings)
+    }
+
     /// Symbolic icon names in order of preference.
     ///
     /// Icon themes differ in which names they ship, so the UI uses the first
@@ -133,6 +150,25 @@ mod tests {
         assert_eq!(accels.first().map(String::as_str), Some("<Control>1"));
         assert_eq!(accels.last().map(String::as_str), Some("<Control>8"));
         assert_eq!(accels.iter().collect::<HashSet<_>>().len(), 8);
+    }
+
+    #[test]
+    fn groups_start_where_expected_and_every_group_has_sections() {
+        let starts: Vec<_> = Section::ALL
+            .iter()
+            .filter_map(|s| s.group_title().map(|title| (*s, title)))
+            .collect();
+        assert_eq!(
+            starts,
+            [
+                (Section::Projects, "WORKSPACE"),
+                (Section::Journal, "ENGINEERING MEMORY")
+            ]
+        );
+        // The first section is never headed, and only Settings is set apart.
+        assert!(Section::ALL[0].group_title().is_none());
+        let apart: Vec<_> = Section::ALL.iter().filter(|s| s.is_set_apart()).collect();
+        assert_eq!(apart, [&Section::Settings]);
     }
 
     #[test]
