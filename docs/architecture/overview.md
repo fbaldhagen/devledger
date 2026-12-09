@@ -185,3 +185,5 @@ its contract) and `infrastructure/src/persistence/kanban.rs` the SQLite
 adapter (migration 0009). `ui/src/board.rs` is the pure presentation logic
 (move options, link labels, task-form drop-downs); `ui/src/views/board.rs` is
 the view.
+
+Drag and drop and the card styling are in [ADR 0026](../decisions/0026-board-drag-and-drop-and-cards.md): `ui/src/style.rs` is the stylesheet, `board::drop_index` / `drop_at_end` / `edge_scroll_delta` are the pure rules, and the drag and drop wiring is in `ui/src/views/board.rs`.

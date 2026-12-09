@@ -1,7 +1,7 @@
 # 0025. Kanban boards
 
 - Status: accepted
-- Date: 2026-12-09
+- Date: 2026-12-08
 
 ## Context
 
@@ -63,8 +63,8 @@ result does. Only active (not archived) projects are listed.
 
 ## Consequences
 
-- **No drag and drop yet.** Menus are keyboard-operable; drag and drop is a 
-  pointer-only addition for later.
+- Drag and drop was added afterwards ([ADR 0026](0026-board-drag-and-drop-and-cards.md));
+  the menus remain the keyboard route.
 - Tasks are **not** in the global search, the Overview, or Export/Backup yet.
   The database backup (a copy of the whole file) includes them; the Markdown
   export does not.
