@@ -120,10 +120,7 @@ impl BoardView {
 
         let header = gtk::Box::builder()
             .spacing(8)
-            .margin_top(10)
-            .margin_bottom(6)
-            .margin_start(12)
-            .margin_end(12)
+            .css_classes(["dl-toolbar"])
             .build();
         header.append(&heading_label("Board"));
         header.append(&picker);
@@ -205,7 +202,6 @@ impl BoardView {
 fn heading_label(text: &str) -> gtk::Label {
     let label = heading(text);
     label.set_hexpand(false);
-    label.add_css_class("title-3");
     label
 }
 
@@ -429,7 +425,7 @@ impl Inner {
             .xalign(0.0)
             .hexpand(true)
             .ellipsize(pango::EllipsizeMode::End)
-            .css_classes(["heading"])
+            .css_classes(["dl-card-title"])
             .build();
         let count = gtk::Label::builder()
             .label(board::task_count(tasks))

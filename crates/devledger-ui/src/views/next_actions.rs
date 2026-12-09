@@ -52,14 +52,17 @@ impl NextActionsPanel {
     pub fn new(ctx: &UiContext) -> Self {
         let summary = gtk::Label::builder()
             .xalign(0.0)
-            .css_classes(["dim-label", "caption"])
+            .css_classes(["dl-meta"])
             .build();
         let toggle = gtk::CheckButton::builder()
             .label("Show completed")
             .valign(gtk::Align::Center)
             .build();
         let new_button = gtk::Button::with_label("New Next Action…");
-        let header = gtk::Box::builder().spacing(8).build();
+        let header = gtk::Box::builder()
+            .spacing(8)
+            .css_classes(["dl-card-header"])
+            .build();
         header.append(&heading("Next actions"));
         header.append(&summary);
         header.append(&toggle);
@@ -68,15 +71,19 @@ impl NextActionsPanel {
         let list = gtk::ListBox::builder()
             .selection_mode(gtk::SelectionMode::None)
             .build();
-        let frame = gtk::Frame::builder().child(&list).visible(false).build();
+        let frame = gtk::Frame::builder()
+            .child(&list)
+            .visible(false)
+            .css_classes(["dl-bare"])
+            .build();
         let empty = gtk::Label::builder()
             .xalign(0.0)
-            .css_classes(["dim-label"])
+            .css_classes(["dl-meta", "dl-card-note"])
             .build();
 
         let root = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
-            .spacing(6)
+            .css_classes(["dl-card"])
             .build();
         root.append(&header);
         root.append(&empty);

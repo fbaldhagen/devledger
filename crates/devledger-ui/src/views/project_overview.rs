@@ -19,20 +19,17 @@ use gtk4 as gtk;
 use gtk4::prelude::*;
 
 use super::overview::{
-    Commits, Live, Navigate, OpenCheckout, attention_row_widget, clear, clickable, dim,
-    item_content, items_section, left, plain, titled_section,
+    Commits, Live, Navigate, OpenCheckout, attention_row_widget, clear, clickable, item_content,
+    items_section, left, note, plain, rule, section,
 };
 use crate::bridge::TaskHandle;
+use crate::components::Card;
 use crate::context::UiContext;
 use crate::errors::user_message;
 use crate::format;
 use crate::overview::{
     self, ProjectSection, UPSTREAM_NOTE, project_empty_text, project_follow_ups_more,
 };
-
-/// Section titles are smaller here than on the full-page Overview: this pane
-/// is narrow and already has headings of its own.
-const HEADING: &str = "heading";
 
 /// What has arrived so far for the project on show.
 struct Data {
@@ -141,7 +138,7 @@ impl Inner {
                     Err(error) => {
                         *this.data.borrow_mut() = None;
                         clear(&this.root);
-                        this.root.append(&dim(&user_message(&error)));
+                        this.root.append(&note(&user_message(&error)));
                     }
                 }
             },
@@ -209,104 +206,113 @@ impl Inner {
             .orientation(gtk::Orientation::Vertical)
             .spacing(2)
             .build();
-        top.append(&left("Overview", &["title-4"]));
-        top.append(&dim(&overview::project_summary(stored)));
+        top.append(&left("Overview", &["dl-section-title"]));
+        top.append(&left(&overview::project_summary(stored), &["dl-meta"]));
         self.root.append(&top);
 
-        self.root.append(&self.local_section(data, &time));
+        self.root.append(self.local_section(data, &time).widget());
 
         let follow_ups = overview::follow_up_rows(stored, &time);
-        self.root.append(&items_section(
-            "Journal follow-ups",
-            "Stored here",
-            &follow_ups,
-            project_follow_ups_more,
-            project_empty_text(ProjectSection::FollowUps),
-            navigate.as_ref(),
-            HEADING,
-        ));
-        self.root.append(&items_section(
-            "Recent notes",
-            "Stored here · entries naming this project or one of its repositories",
-            &plain(overview::recent_note_rows(stored, &time)),
-            |_| None,
-            project_empty_text(ProjectSection::Notes),
-            navigate.as_ref(),
-            HEADING,
-        ));
-        self.root.append(&items_section(
-            "Recent decisions",
-            "Stored here",
-            &plain(overview::recent_decision_rows(stored, &time)),
-            |_| None,
-            project_empty_text(ProjectSection::Decisions),
-            navigate.as_ref(),
-            HEADING,
-        ));
-        self.root.append(&self.commits_section(data, &time));
+        self.root.append(
+            items_section(
+                "Journal follow-ups",
+                "Stored here",
+                &follow_ups,
+                project_follow_ups_more,
+                project_empty_text(ProjectSection::FollowUps),
+                navigate.as_ref(),
+            )
+            .widget(),
+        );
+        self.root.append(
+            items_section(
+                "Recent notes",
+                "Stored here · entries naming this project or one of its repositories",
+                &plain(overview::recent_note_rows(stored, &time)),
+                |_| None,
+                project_empty_text(ProjectSection::Notes),
+                navigate.as_ref(),
+            )
+            .widget(),
+        );
+        self.root.append(
+            items_section(
+                "Recent decisions",
+                "Stored here",
+                &plain(overview::recent_decision_rows(stored, &time)),
+                |_| None,
+                project_empty_text(ProjectSection::Decisions),
+                navigate.as_ref(),
+            )
+            .widget(),
+        );
+        self.root.append(self.commits_section(data, &time).widget());
     }
 
-    fn local_section(&self, data: &Data, time: &dyn Fn(Timestamp) -> String) -> gtk::Box {
+    fn local_section(&self, data: &Data, time: &dyn Fn(Timestamp) -> String) -> Card {
         let stored = &data.stored;
         let (caption, body) = match &data.live {
             Live::Reading => (
                 "Live · reading repositories…".to_owned(),
-                vec![dim("Looking at each local checkout of this project.")],
+                vec![note("Looking at each local checkout of this project.")],
             ),
             Live::Done(statuses) => {
                 let rows = overview::attention_rows(stored, statuses);
-                let mut body = vec![dim(&overview::project_local_summary(
+                let mut body = vec![note(&overview::project_local_summary(
                     stored.checkouts.len(),
                     &rows,
                 ))];
                 if !rows.is_empty() {
-                    body.push(dim(UPSTREAM_NOTE));
+                    body.push(note(UPSTREAM_NOTE));
                 }
                 let open = self.open_checkout.borrow().clone();
-                body.extend(
-                    rows.iter()
-                        .map(|row| attention_row_widget(row, open.clone())),
-                );
+                for (index, row) in rows.iter().enumerate() {
+                    if index > 0 {
+                        body.push(rule());
+                    }
+                    body.push(attention_row_widget(row, open.clone()));
+                }
                 (
                     overview::project_live_label(stored.checkouts.len(), statuses, time),
                     body,
                 )
             }
         };
-        let section = titled_section("Local repositories", &caption, false, HEADING);
+        let card = section("Local repositories", &caption);
         for widget in body {
-            section.append(&widget);
+            card.append(&widget);
         }
-        section
+        card
     }
 
-    fn commits_section(&self, data: &Data, time: &dyn Fn(Timestamp) -> String) -> gtk::Box {
-        let section = titled_section(
+    fn commits_section(&self, data: &Data, time: &dyn Fn(Timestamp) -> String) -> Card {
+        let card = section(
             "Recent commits",
             overview::project_commits_label(data.stored.checkouts.len()),
-            false,
-            HEADING,
         );
         let Commits::Done(result) = &data.commits else {
-            section.append(&dim("Waiting for the repositories to be read…"));
-            return section;
+            card.append(&note("Waiting for the repositories to be read…"));
+            return card;
         };
         let rows = overview::commit_rows(&data.stored, &result.commits, time);
         if rows.is_empty() {
-            section.append(&dim(project_empty_text(ProjectSection::Commits)));
+            card.append(&note(project_empty_text(ProjectSection::Commits)));
         }
         let open = self.open_checkout.borrow().clone();
-        for row in rows {
+        for (index, row) in rows.into_iter().enumerate() {
+            if index > 0 {
+                card.append(&rule());
+            }
             let content = item_content(&row.subject, &row.detail);
             let id = row.checkout;
             let action = open
                 .clone()
                 .map(|open| Rc::new(move || open(id)) as Rc<dyn Fn()>);
-            section.append(&clickable(&content, action));
+            card.append(&clickable(&content, action));
         }
-        if let Some(note) = overview::commits_note(result) {
-            section.append(&dim(&note));
+        if let Some(text) = overview::commits_note(result) {
+            card.append(&note(&text));
         }
-        section
+        card
     }
 }

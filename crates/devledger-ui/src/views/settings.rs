@@ -49,6 +49,7 @@ struct Inner {
 }
 
 impl SettingsView {
+    #[allow(clippy::too_many_lines)] // one place that builds the whole page
     pub fn new(ctx: &UiContext, scan: &ScanController, refresh: &RemoteRefreshController) -> Self {
         let roots = PathList::new("No folders yet. Add the folder where you keep your code.");
         let exclusions = PathList::new("Nothing is excluded.");
@@ -88,40 +89,47 @@ impl SettingsView {
             &gtk::Label::builder()
                 .label("Settings")
                 .xalign(0.0)
-                .css_classes(["title-2"])
+                .css_classes(["dl-page-title"])
                 .build(),
         );
         let github = GitHubSection::new(ctx, refresh);
+        github.widget().add_css_class("dl-panel");
         content.append(github.widget());
-        content.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-        content.append(&heading("Repository discovery"));
-        content.append(&dim(
+
+        let discovery = panel();
+        discovery.append(&heading("Repository discovery"));
+        discovery.append(&dim(
             "DevLedger looks for Git repositories only inside these folders. \
              Nothing else on your computer is scanned.",
         ));
-        content.append(roots.widget());
-        content.append(&left(&add_root));
-        content.append(&heading("Excluded folders"));
-        content.append(&dim(
+        discovery.append(roots.widget());
+        discovery.append(&left(&add_root));
+        discovery.append(&heading("Excluded folders"));
+        discovery.append(&dim(
             "Folders skipped during a scan, even when they are inside a searched folder.",
         ));
-        content.append(exclusions.widget());
-        content.append(&left(&add_exclusion));
-        content.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-        content.append(&scan_on_launch);
-        content.append(&dim(
+        discovery.append(exclusions.widget());
+        discovery.append(&left(&add_exclusion));
+        content.append(&discovery);
+
+        let scanning = panel();
+        scanning.append(&heading("Scanning"));
+        scanning.append(&scan_on_launch);
+        scanning.append(&dim(
             "Off by default. A scan reads folder names only; it never changes your repositories.",
         ));
-
         let scan_row = gtk::Box::builder().spacing(8).build();
         scan_row.append(&scan_button);
         scan_row.append(&cancel_button);
         scan_row.append(&spinner);
-        content.append(&scan_row);
-        content.append(&result);
-        content.append(&issues_frame);
-        content.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-        content.append(BackupSection::new(ctx).widget());
+        scanning.append(&scan_row);
+        scanning.append(&result);
+        scanning.append(&issues_frame);
+        content.append(&scanning);
+
+        let backup = BackupSection::new(ctx);
+        backup.widget().add_css_class("dl-panel");
+        content.append(backup.widget());
 
         let page = gtk::ScrolledWindow::builder()
             .child(&content)
@@ -163,12 +171,21 @@ impl SettingsView {
     }
 }
 
+/// A raised group of related settings.
+fn panel() -> gtk::Box {
+    gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(10)
+        .css_classes(["dl-panel"])
+        .build()
+}
+
 fn dim(text: &str) -> gtk::Label {
     gtk::Label::builder()
         .label(text)
         .xalign(0.0)
         .wrap(true)
-        .css_classes(["dim-label"])
+        .css_classes(["dl-meta"])
         .build()
 }
 

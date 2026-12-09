@@ -586,6 +586,150 @@ pub fn is_blank(stored: &StoredOverview) -> bool {
         && stored.recent_decisions.is_empty()
 }
 
+// ---- the summary strip -------------------------------------------------------
+
+/// How a summary tile is coloured: what the number means, not how big it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tone {
+    /// Nothing to do.
+    Good,
+    /// Unfinished work.
+    Warn,
+    /// Something is wrong.
+    Bad,
+    /// A count of things waiting, neither good nor bad.
+    Info,
+    /// Not known yet.
+    Pending,
+}
+
+impl Tone {
+    /// The style class that colours the tile.
+    #[must_use]
+    pub const fn class(self) -> &'static str {
+        match self {
+            Self::Good => "tone-good",
+            Self::Warn => "tone-warn",
+            Self::Bad => "tone-bad",
+            Self::Info => "tone-info",
+            Self::Pending => "tone-pending",
+        }
+    }
+}
+
+/// One number at the top of the Overview.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Tile {
+    pub label: &'static str,
+    pub value: String,
+    pub note: String,
+    pub tone: Tone,
+}
+
+/// The three tiles above the page: checkouts needing attention (from the live
+/// reading, `None` while it is still running), open next actions and open
+/// follow-ups (both from DevLedger's own data, so always known).
+#[must_use]
+pub fn summary_tiles(stored: &StoredOverview, attention: Option<&[AttentionRow]>) -> Vec<Tile> {
+    let checkouts = u32::try_from(stored.checkouts.len()).unwrap_or(u32::MAX);
+    let first = match attention {
+        None | Some([]) if checkouts == 0 => Tile {
+            label: "Needs attention",
+            value: "0".to_owned(),
+            note: "No local repositories".to_owned(),
+            tone: Tone::Pending,
+        },
+        None => Tile {
+            label: "Needs attention",
+            value: "…".to_owned(),
+            note: format!("Reading {}", count(checkouts, "checkout")),
+            tone: Tone::Pending,
+        },
+        Some([]) => Tile {
+            label: "Needs attention",
+            value: "0".to_owned(),
+            note: format!("All {} clear", count(checkouts, "checkout")),
+            tone: Tone::Good,
+        },
+        Some(rows) => {
+            let worst = rows.iter().map(|row| row.severity).max();
+            Tile {
+                label: "Needs attention",
+                value: rows.len().to_string(),
+                note: format!("of {}", count(checkouts, "checkout")),
+                tone: match worst {
+                    Some(Severity::Problem) => Tone::Bad,
+                    Some(Severity::Attention) => Tone::Warn,
+                    _ => Tone::Info,
+                },
+            }
+        }
+    };
+
+    let actions = stored.open_actions.len();
+    let second = Tile {
+        label: "Open next actions",
+        value: actions.to_string(),
+        note: if actions == 0 {
+            "Nothing waiting".to_owned()
+        } else {
+            "waiting to be done".to_owned()
+        },
+        tone: if actions == 0 { Tone::Good } else { Tone::Info },
+    };
+
+    // The store reads one more than the page lists, so a full list is "8+".
+    let follow_ups = stored.follow_ups.len();
+    let more = follow_ups > MAX_LIST;
+    let third = Tile {
+        label: "Journal follow-ups",
+        value: if more {
+            format!("{MAX_LIST}+")
+        } else {
+            follow_ups.to_string()
+        },
+        note: if follow_ups == 0 {
+            "Nothing waiting".to_owned()
+        } else {
+            "notes to come back to".to_owned()
+        },
+        tone: if follow_ups == 0 {
+            Tone::Good
+        } else {
+            Tone::Info
+        },
+    };
+    vec![first, second, third]
+}
+
+/// The line under the page title.
+#[must_use]
+pub fn page_subtitle(stored: &StoredOverview) -> String {
+    let projects = stored
+        .projects
+        .iter()
+        .filter(|project| !project.is_archived())
+        .count();
+    let projects = u32::try_from(projects).unwrap_or(u32::MAX);
+    let checkouts = u32::try_from(stored.checkouts.len()).unwrap_or(u32::MAX);
+    let repositories = if checkouts == 1 {
+        "1 local repository".to_owned()
+    } else {
+        format!("{checkouts} local repositories")
+    };
+    format!("{} · {repositories}", count(projects, "project"))
+}
+
+/// A caption such as `Live · read 12/09/26 15:25` split into the short label
+/// for a chip (`Live`) and the rest (`read 12/09/26 15:25`).
+#[must_use]
+pub fn split_caption(caption: &str) -> (&str, Option<&str>) {
+    match caption.split_once(" · ") {
+        Some((chip, rest)) => (chip, Some(rest)),
+        None => (caption, None),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
@@ -1237,5 +1381,130 @@ mod tests {
         let mut with_action = stored();
         with_action.open_actions = vec![action("a", |_| {})];
         assert!(!is_blank(&with_action));
+    }
+
+    // ---- the summary strip ----
+
+    fn attention_row(severity: Severity) -> AttentionRow {
+        AttentionRow {
+            checkout: checkout("/x").id,
+            title: "x".to_owned(),
+            context: String::new(),
+            severity,
+            badges: vec![],
+            problem: None,
+        }
+    }
+
+    #[test]
+    fn the_attention_tile_is_coloured_by_the_worst_thing_it_counts() {
+        let mut s = stored();
+        s.checkouts = vec![checkout("/a"), checkout("/b"), checkout("/c")];
+        let tone = |rows: &[AttentionRow]| summary_tiles(&s, Some(rows))[0].tone;
+        assert_eq!(tone(&[]), Tone::Good);
+        assert_eq!(tone(&[attention_row(Severity::Notice)]), Tone::Info);
+        assert_eq!(
+            tone(&[
+                attention_row(Severity::Notice),
+                attention_row(Severity::Attention)
+            ]),
+            Tone::Warn
+        );
+        // The worst one wins wherever it is in the list.
+        assert_eq!(
+            tone(&[
+                attention_row(Severity::Problem),
+                attention_row(Severity::Notice)
+            ]),
+            Tone::Bad
+        );
+        assert_eq!(
+            tone(&[
+                attention_row(Severity::Notice),
+                attention_row(Severity::Problem)
+            ]),
+            Tone::Bad
+        );
+        let tile = &summary_tiles(&s, Some(&[attention_row(Severity::Attention)]))[0];
+        assert_eq!(
+            (tile.value.as_str(), tile.note.as_str()),
+            ("1", "of 3 checkouts")
+        );
+    }
+
+    #[test]
+    fn the_attention_tile_is_unknown_while_reading_and_never_claims_all_clear_without_checkouts() {
+        let mut s = stored();
+        s.checkouts = vec![checkout("/a")];
+        let reading = &summary_tiles(&s, None)[0];
+        assert_eq!((reading.value.as_str(), reading.tone), ("…", Tone::Pending));
+        assert_eq!(reading.note, "Reading 1 checkout");
+        let clear = &summary_tiles(&s, Some(&[]))[0];
+        assert_eq!(
+            (clear.tone, clear.note.as_str()),
+            (Tone::Good, "All 1 checkout clear")
+        );
+
+        s.checkouts.clear();
+        for attention in [None, Some(&[][..])] {
+            let none = &summary_tiles(&s, attention)[0];
+            assert_eq!(none.tone, Tone::Pending);
+            assert_eq!(none.note, "No local repositories");
+        }
+    }
+
+    #[test]
+    fn the_stored_tiles_count_exactly_and_cap_follow_ups_where_the_store_does() {
+        let mut s = stored();
+        let tiles = summary_tiles(&s, Some(&[]));
+        assert_eq!(tiles[1].value, "0");
+        assert_eq!(tiles[1].tone, Tone::Good);
+        assert_eq!(tiles[2].value, "0");
+        assert_eq!(tiles[2].tone, Tone::Good);
+
+        s.open_actions = (0..11).map(|n| action(&format!("a{n}"), |_| {})).collect();
+        s.follow_ups = (0..MAX_LIST)
+            .map(|n| summary("f", i64::try_from(n).unwrap()))
+            .collect();
+        let tiles = summary_tiles(&s, Some(&[]));
+        assert_eq!((tiles[1].value.as_str(), tiles[1].tone), ("11", Tone::Info));
+        assert_eq!(tiles[2].value, MAX_LIST.to_string());
+
+        s.follow_ups.push(summary("one more", 99));
+        assert_eq!(
+            summary_tiles(&s, Some(&[]))[2].value,
+            format!("{MAX_LIST}+")
+        );
+    }
+
+    #[test]
+    fn every_tone_has_its_own_style_class() {
+        let classes: std::collections::BTreeSet<_> =
+            [Tone::Good, Tone::Warn, Tone::Bad, Tone::Info, Tone::Pending]
+                .into_iter()
+                .map(Tone::class)
+                .collect();
+        assert_eq!(classes.len(), 5);
+    }
+
+    #[test]
+    fn the_page_subtitle_counts_active_projects_and_checkouts() {
+        let mut s = stored();
+        assert_eq!(page_subtitle(&s), "0 projects · 0 local repositories");
+        s.checkouts = vec![checkout("/a")];
+        assert_eq!(page_subtitle(&s), "0 projects · 1 local repository");
+    }
+
+    #[test]
+    fn a_caption_splits_into_a_chip_and_the_rest() {
+        assert_eq!(split_caption("Stored here"), ("Stored here", None));
+        assert_eq!(
+            split_caption("Live · read 12/09/26 15:25"),
+            ("Live", Some("read 12/09/26 15:25"))
+        );
+        assert_eq!(
+            split_caption("Stored here · entries naming this project · or more"),
+            ("Stored here", Some("entries naming this project · or more"))
+        );
     }
 }

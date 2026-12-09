@@ -52,7 +52,7 @@ fn heading(text: &str) -> gtk::Label {
         .label(text)
         .xalign(0.0)
         .hexpand(true)
-        .css_classes(["heading"])
+        .css_classes(["dl-section-title"])
         .build()
 }
 

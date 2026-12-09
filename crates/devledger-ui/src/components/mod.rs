@@ -1,6 +1,7 @@
 //! Reusable widgets shared by several views.
 
 mod banner;
+pub mod card;
 mod fit_width;
 mod form_dialog;
 mod icon;
@@ -10,6 +11,7 @@ mod state_stack;
 mod status_page;
 
 pub use banner::Banner;
+pub use card::{Card, Source, chip};
 pub use fit_width::fit_width;
 pub use form_dialog::{FieldSpec, FormSpec, present_form};
 pub use icon::first_available;

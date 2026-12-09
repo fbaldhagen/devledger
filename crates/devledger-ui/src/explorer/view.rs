@@ -102,10 +102,7 @@ impl ExplorerView {
 
         let toolbar = gtk::Box::builder()
             .spacing(8)
-            .margin_top(8)
-            .margin_bottom(8)
-            .margin_start(10)
-            .margin_end(10)
+            .css_classes(["dl-toolbar"])
             .build();
         toolbar.append(
             &gtk::Label::builder()
@@ -119,14 +116,11 @@ impl ExplorerView {
         let commits = CommitList::new();
         let history_title = gtk::Label::builder()
             .xalign(0.0)
-            .css_classes(["heading"])
-            .margin_start(10)
-            .margin_top(6)
-            .margin_bottom(4)
+            .css_classes(["dl-subheader"])
             .build();
         let status = gtk::Label::builder()
             .xalign(0.0)
-            .css_classes(["dim-label", "caption"])
+            .css_classes(["dl-meta"])
             .margin_start(10)
             .margin_top(4)
             .margin_bottom(4)

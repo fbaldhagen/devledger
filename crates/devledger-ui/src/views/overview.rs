@@ -18,7 +18,7 @@ use gtk4 as gtk;
 use gtk4::prelude::*;
 
 use crate::bridge::TaskHandle;
-use crate::components::{StateStack, first_available};
+use crate::components::{Card, Source, StateStack, chip, first_available};
 use crate::context::UiContext;
 use crate::errors::user_message;
 use crate::format;
@@ -73,7 +73,7 @@ impl OverviewView {
         let inner = Rc::new_cyclic(|me: &Weak<Inner>| {
             let sections = gtk::Box::builder()
                 .orientation(gtk::Orientation::Vertical)
-                .spacing(22)
+                .spacing(16)
                 .margin_top(18)
                 .margin_bottom(24)
                 .margin_start(24)
@@ -228,53 +228,83 @@ impl Inner {
         let (stored, now) = (&data.loaded.stored, stored_now(&data.loaded.stored));
         let time = format::timestamp;
 
-        self.sections.append(&Self::header());
-        self.sections.append(&self.local_section(data, &time));
-        let actions = overview::action_rows(stored, &time);
-        self.sections.append(&self.items_section(
-            "Next actions",
-            "Stored here",
-            &actions,
-            actions_more,
-        ));
-        let follow_ups = overview::follow_up_rows(stored, &time);
-        self.sections.append(&self.items_section(
-            "Journal follow-ups",
-            "Stored here",
-            &follow_ups,
-            follow_ups_more,
-        ));
-        self.sections.append(&self.items_section(
-            "Recent notes",
-            "Stored here",
-            &plain(overview::recent_note_rows(stored, &time)),
-            |_| None,
-        ));
-        self.sections.append(&self.items_section(
-            "Recent decisions",
-            "Stored here",
-            &plain(overview::recent_decision_rows(stored, &time)),
-            |_| None,
-        ));
-        self.sections.append(&self.commits_section(data, &time));
-        self.sections.append(&github_section(&overview::github_line(
-            &stored.sync,
-            data.loaded.signed_in,
-            &time,
-            now,
+        self.sections
+            .append(&Self::header(&overview::page_subtitle(stored)));
+        let attention = match &data.live {
+            Live::Reading => None,
+            Live::Done(statuses) => Some(overview::attention_rows(stored, statuses)),
+        };
+        self.sections.append(&tiles_row(&overview::summary_tiles(
+            stored,
+            attention.as_deref(),
         )));
+
+        // Two columns: what is happening on this machine on the left, what
+        // DevLedger has been told to remember on the right.
+        let columns = gtk::Box::builder().spacing(16).homogeneous(true).build();
+        let first = column();
+        let second = column();
+        first.append(self.local_section(data, &time).widget());
+        first.append(self.commits_section(data, &time).widget());
+        first.append(
+            github_section(&overview::github_line(
+                &stored.sync,
+                data.loaded.signed_in,
+                &time,
+                now,
+            ))
+            .widget(),
+        );
+
+        let actions = overview::action_rows(stored, &time);
+        second.append(
+            self.items_section("Next actions", "Stored here", &actions, actions_more)
+                .widget(),
+        );
+        let follow_ups = overview::follow_up_rows(stored, &time);
+        second.append(
+            self.items_section(
+                "Journal follow-ups",
+                "Stored here",
+                &follow_ups,
+                follow_ups_more,
+            )
+            .widget(),
+        );
+        second.append(
+            self.items_section(
+                "Recent notes",
+                "Stored here",
+                &plain(overview::recent_note_rows(stored, &time)),
+                |_| None,
+            )
+            .widget(),
+        );
+        second.append(
+            self.items_section(
+                "Recent decisions",
+                "Stored here",
+                &plain(overview::recent_decision_rows(stored, &time)),
+                |_| None,
+            )
+            .widget(),
+        );
+        columns.append(&first);
+        columns.append(&second);
+        self.sections.append(&columns);
     }
 
-    fn header() -> gtk::Box {
+    fn header(subtitle: &str) -> gtk::Box {
         let row = gtk::Box::builder().spacing(12).build();
-        row.append(
-            &gtk::Label::builder()
-                .label("Overview")
-                .xalign(0.0)
-                .hexpand(true)
-                .css_classes(["title-1"])
-                .build(),
-        );
+        let titles = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(2)
+            .hexpand(true)
+            .valign(gtk::Align::Center)
+            .build();
+        titles.append(&left("Overview", &["dl-page-title"]));
+        titles.append(&left(subtitle, &["dl-page-subtitle"]));
+        row.append(&titles);
         row.append(
             &gtk::Button::builder()
                 .label("Refresh")
@@ -286,33 +316,40 @@ impl Inner {
         row
     }
 
-    fn local_section(&self, data: &Data, time: &dyn Fn(Timestamp) -> String) -> gtk::Box {
+    fn local_section(&self, data: &Data, time: &dyn Fn(Timestamp) -> String) -> Card {
         let stored = &data.loaded.stored;
         let (caption, body) = match &data.live {
             Live::Reading => (
                 "Live · reading repositories…".to_owned(),
-                vec![dim(
-                    "Looking at each local repository. Notes and actions below are already current.",
+                vec![note(
+                    "Looking at each local repository. Notes and actions are already current.",
                 )],
             ),
             Live::Done(statuses) => {
                 let rows = overview::attention_rows(stored, statuses);
-                let mut body = vec![dim(&overview::attention_summary(
+                let mut body = vec![note(&overview::attention_summary(
                     stored.checkouts.len(),
                     &rows,
                 ))];
                 if !rows.is_empty() {
-                    body.push(dim(UPSTREAM_NOTE));
+                    body.push(note(UPSTREAM_NOTE));
                 }
-                body.extend(rows.iter().map(|row| self.attention_row(row)));
+                let mut first = true;
+                for row in &rows {
+                    if !first {
+                        body.push(rule());
+                    }
+                    first = false;
+                    body.push(self.attention_row(row));
+                }
                 (overview::live_label(statuses, time), body)
             }
         };
-        let section = section("Local repositories", &caption, false);
+        let card = section("Local repositories", &caption);
         for widget in body {
-            section.append(&widget);
+            card.append(&widget);
         }
-        section
+        card
     }
 
     fn attention_row(&self, row: &AttentionRow) -> gtk::Widget {
@@ -325,7 +362,7 @@ impl Inner {
         caption: &str,
         shown: &Shown<ItemRow<Id>>,
         more: fn(Option<usize>) -> Option<String>,
-    ) -> gtk::Box {
+    ) -> Card {
         items_section(
             title,
             caption,
@@ -333,68 +370,77 @@ impl Inner {
             more,
             empty_text(title),
             self.navigate.borrow().as_ref(),
-            "title-3",
         )
     }
 
-    fn commits_section(&self, data: &Data, time: &dyn Fn(Timestamp) -> String) -> gtk::Box {
-        let section = section("Recent commits", "Live · read from local checkouts", false);
+    fn commits_section(&self, data: &Data, time: &dyn Fn(Timestamp) -> String) -> Card {
+        let card = section("Recent commits", "Live · read from local checkouts");
         let Commits::Done(result) = &data.commits else {
-            section.append(&dim("Waiting for the repositories to be read…"));
-            return section;
+            card.append(&note("Waiting for the repositories to be read…"));
+            return card;
         };
         let rows = overview::commit_rows(&data.loaded.stored, &result.commits, time);
         if rows.is_empty() {
-            section.append(&dim("No commits found in the local repositories."));
+            card.append(&note("No commits found in the local repositories."));
         }
         let open = self.open_checkout.borrow().clone();
+        let mut first = true;
         for row in rows {
+            if !first {
+                card.append(&rule());
+            }
+            first = false;
             let content = item_content(&row.subject, &row.detail);
             let id = row.checkout;
             let action = open
                 .clone()
                 .map(|open| Rc::new(move || open(id)) as Rc<dyn Fn()>);
-            section.append(&clickable(&content, action));
+            card.append(&clickable(&content, action));
         }
-        if let Some(note) = overview::commits_note(result) {
-            section.append(&dim(&note));
+        if let Some(text) = overview::commits_note(result) {
+            card.append(&note(&text));
         }
-        section
+        card
     }
 }
 
 /// One checkout that needs attention; clicking it opens it in the Git Explorer.
+/// Its left edge and its chips are coloured by how urgent each reason is.
 pub(super) fn attention_row_widget(row: &AttentionRow, open: Option<OpenCheckout>) -> gtk::Widget {
     let content = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
-        .spacing(3)
-        .margin_top(6)
-        .margin_bottom(6)
+        .spacing(5)
+        .margin_top(7)
+        .margin_bottom(7)
         .margin_start(8)
         .margin_end(8)
         .build();
-    content.append(&left(&row.title, &["heading"]));
+    content.append(&left(&row.title, &["dl-row-title"]));
     let badges = gtk::FlowBox::builder()
         .selection_mode(gtk::SelectionMode::None)
-        .column_spacing(12)
+        .column_spacing(6)
+        .row_spacing(4)
         .max_children_per_line(8)
         .homogeneous(false)
         .build();
     for badge in &row.badges {
-        badges.append(&left(&badge.text, &[severity_class(badge.severity)]));
+        badges.append(&chip(&badge.text, severity_class(badge.severity)));
     }
     content.append(&badges);
     if !row.context.is_empty() {
-        content.append(&left(&row.context, &["dim-label", "caption"]));
+        content.append(&left(&row.context, &["dl-meta"]));
     }
     if let Some(problem) = &row.problem {
-        content.append(&left(problem, &["dim-label", "caption"]));
+        content.append(&left(problem, &["dl-meta"]));
     }
     let id = row.checkout;
-    clickable(
+    let widget = clickable(
         &content,
         open.map(|open| Rc::new(move || open(id)) as Rc<dyn Fn()>),
-    )
+    );
+    widget.add_css_class("dl-row");
+    widget.add_css_class(severity_class(row.severity));
+    widget
 }
 
 /// A titled list of rows that each open what they are about.
@@ -405,26 +451,28 @@ pub(super) fn items_section<Id: 'static>(
     more: fn(Option<usize>) -> Option<String>,
     empty: &str,
     navigate: Option<&Navigate>,
-    title_class: &str,
-) -> gtk::Box {
-    let section = titled_section(title, caption, false, title_class);
+) -> Card {
+    let card = section(title, caption);
     if shown.rows.is_empty() {
-        section.append(&dim(empty));
-        return section;
+        card.append(&note(empty));
+        return card;
     }
-    for row in &shown.rows {
+    for (index, row) in shown.rows.iter().enumerate() {
+        if index > 0 {
+            card.append(&rule());
+        }
         let content = item_content(&row.title, &row.detail);
         let target = row.target;
         let action = navigate
             .cloned()
             .zip(target)
             .map(|(go, target)| Rc::new(move || go(target)) as Rc<dyn Fn()>);
-        section.append(&clickable(&content, action));
+        card.append(&clickable(&content, action));
     }
     if let Some(text) = more(shown.hidden) {
-        section.append(&dim(&text));
+        card.append(&note(&text));
     }
-    section
+    card
 }
 
 fn stored_now(stored: &StoredOverview) -> Timestamp {
@@ -444,46 +492,72 @@ fn empty_text(section: &str) -> &'static str {
     }
 }
 
-fn github_section(line: &GithubLine) -> gtk::Box {
-    let section = section("GitHub", "Cached · not a live reading", line.warn);
-    section.append(&dim(&line.text));
-    section
+fn github_section(line: &GithubLine) -> Card {
+    let card = section("GitHub", "Cached · not a live reading");
+    if line.warn {
+        card.widget().add_css_class("dl-stale");
+    }
+    card.append(&note(&line.text));
+    card
 }
 
+/// The style class for a concern's urgency (a coloured edge or chip).
 pub(super) fn severity_class(severity: Severity) -> &'static str {
     match severity {
-        Severity::Problem => "error",
-        Severity::Attention => "warning",
-        Severity::Notice => "dim-label",
+        Severity::Problem => "sev-problem",
+        Severity::Attention => "sev-attention",
+        Severity::Notice => "sev-notice",
     }
 }
 
 // ---------- small widgets ----------
 
-/// A heading with a line saying what kind of information follows.
-pub(super) fn section(title: &str, caption: &str, warn: bool) -> gtk::Box {
-    titled_section(title, caption, warn, "title-3")
+/// A card titled `title`. The first word of `caption` (`Live`, `Stored here`,
+/// `Cached`) says what kind of information it holds and colours the card;
+/// anything after it is said in small text inside.
+pub(super) fn section(title: &str, caption: &str) -> Card {
+    let (label, rest) = overview::split_caption(caption);
+    let card = Card::new(title, Source::of_label(label), label);
+    if let Some(rest) = rest {
+        card.append(&left(rest, &["dl-meta", "dl-card-note"]));
+    }
+    card
 }
 
-/// [`section`] with the heading's style chosen, for the smaller project pane.
-pub(super) fn titled_section(
-    title: &str,
-    caption: &str,
-    warn: bool,
-    title_class: &str,
-) -> gtk::Box {
-    let section = gtk::Box::builder()
+/// The top row of numbers.
+fn tiles_row(tiles: &[overview::Tile]) -> gtk::Box {
+    let row = gtk::Box::builder().spacing(16).homogeneous(true).build();
+    for tile in tiles {
+        let widget = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(1)
+            .css_classes(["dl-tile", tile.tone.class()])
+            .build();
+        widget.append(&left(tile.label, &["dl-tile-label"]));
+        widget.append(&left(&tile.value, &["dl-tile-value"]));
+        widget.append(&left(&tile.note, &["dl-meta"]));
+        row.append(&widget);
+    }
+    row
+}
+
+fn column() -> gtk::Box {
+    gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
-        .spacing(6)
-        .build();
-    section.append(&left(title, &[title_class]));
-    let classes: &[&str] = if warn {
-        &["caption", "warning"]
-    } else {
-        &["caption", "dim-label"]
-    };
-    section.append(&left(caption, classes));
-    section
+        .spacing(16)
+        .valign(gtk::Align::Start)
+        .build()
+}
+
+/// A thin line between two rows of a card.
+pub(super) fn rule() -> gtk::Widget {
+    gtk::Separator::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .margin_start(8)
+        .margin_end(8)
+        .css_classes(["dl-rule"])
+        .build()
+        .upcast()
 }
 
 pub(super) fn left(text: &str, classes: &[&str]) -> gtk::Label {
@@ -495,21 +569,22 @@ pub(super) fn left(text: &str, classes: &[&str]) -> gtk::Label {
         .build()
 }
 
-pub(super) fn dim(text: &str) -> gtk::Widget {
-    left(text, &["dim-label"]).upcast()
+/// A line of explanation or an empty state inside a card.
+pub(super) fn note(text: &str) -> gtk::Widget {
+    left(text, &["dl-meta", "dl-card-note"]).upcast()
 }
 
 pub(super) fn item_content(title: &str, detail: &str) -> gtk::Box {
     let content = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .spacing(2)
-        .margin_top(4)
-        .margin_bottom(4)
+        .margin_top(6)
+        .margin_bottom(6)
         .margin_start(8)
         .margin_end(8)
         .build();
-    content.append(&left(title, &[]));
-    content.append(&left(detail, &["dim-label", "caption"]));
+    content.append(&left(title, &["dl-row-title"]));
+    content.append(&left(detail, &["dl-meta"]));
     content
 }
 

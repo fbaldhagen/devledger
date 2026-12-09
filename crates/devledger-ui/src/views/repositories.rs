@@ -17,9 +17,9 @@ use gtk4 as gtk;
 use gtk4::gio;
 use gtk4::prelude::*;
 
-use super::{NextActionsPanel, PanelContext, clear_list, heading, parent_window};
+use super::{NextActionsPanel, PanelContext, clear_list, parent_window};
 use crate::components::{
-    FieldSpec, FormSpec, MasterList, MasterListConfig, RowContent, present_form, status_page,
+    Card, FieldSpec, FormSpec, MasterList, MasterListConfig, RowContent, present_form, status_page,
 };
 use crate::context::UiContext;
 use crate::errors::user_message;
@@ -136,14 +136,12 @@ impl RepositoriesView {
         github_row.append(&github_spinner);
         let left = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
-            .spacing(6)
+            .css_classes(["dl-list-column"])
             .build();
         let header = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .spacing(6)
-            .margin_top(8)
-            .margin_start(8)
-            .margin_end(8)
+            .css_classes(["dl-list-toolbar"])
             .build();
         header.append(&sync_label);
         header.append(&github_row);
@@ -1126,7 +1124,7 @@ impl DetailPane {
             .xalign(0.0)
             .wrap(true)
             .selectable(true)
-            .css_classes(["title-2"])
+            .css_classes(["dl-detail-title"])
             .build();
         let description = gtk::Label::builder()
             .xalign(0.0)
@@ -1137,7 +1135,7 @@ impl DetailPane {
             .xalign(0.0)
             .wrap(true)
             .selectable(true)
-            .css_classes(["dim-label"])
+            .css_classes(["dl-meta"])
             .build();
 
         let github_link = gtk::Button::builder()
@@ -1151,41 +1149,52 @@ impl DetailPane {
             .label("Refresh Status")
             .tooltip_text("Read the current state of each checkout from Git")
             .build();
-        let heading_row = gtk::Box::builder().spacing(8).build();
-        heading_row.append(&heading("Local checkouts"));
-        heading_row.append(&refresh_button);
-        heading_row.append(&add_checkout_button);
+        let checkouts_card = Card::plain("Local checkouts", None);
+        checkouts_card.add_action(&refresh_button);
+        checkouts_card.add_action(&add_checkout_button);
 
         let checkouts = gtk::ListBox::builder()
             .selection_mode(gtk::SelectionMode::None)
             .build();
-        let checkouts_frame = gtk::Frame::builder().child(&checkouts).build();
+        let checkouts_frame = gtk::Frame::builder()
+            .child(&checkouts)
+            .css_classes(["dl-bare"])
+            .build();
         let no_checkouts = gtk::Label::builder()
             .label("No local checkouts registered for this repository.")
             .xalign(0.0)
             .wrap(true)
-            .css_classes(["dim-label"])
+            .css_classes(["dl-meta", "dl-card-note"])
             .build();
+        checkouts_card.append(&no_checkouts);
+        checkouts_card.append(&checkouts_frame);
 
-        let content = gtk::Box::builder()
+        let header = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
-            .spacing(12)
-            .margin_top(18)
+            .spacing(8)
+            .css_classes(["dl-detail-header"])
+            .build();
+        header.append(&title);
+        header.append(&description);
+        header.append(&remote);
+        header.append(&github_link);
+        let body = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(16)
+            .margin_top(16)
             .margin_bottom(18)
             .margin_start(18)
             .margin_end(18)
             .build();
-        content.append(&title);
-        content.append(&description);
-        content.append(&remote);
-        content.append(&github_link);
-        content.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-        content.append(&heading_row);
-        content.append(&no_checkouts);
-        content.append(&checkouts_frame);
-        content.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+        body.append(checkouts_card.widget());
         let actions = NextActionsPanel::new(ctx);
-        content.append(actions.widget());
+        body.append(actions.widget());
+        let content = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .css_classes(["dl-canvas"])
+            .build();
+        content.append(&header);
+        content.append(&body);
 
         let root = gtk::Stack::builder().hexpand(true).vexpand(true).build();
         root.add_named(
