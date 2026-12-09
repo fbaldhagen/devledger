@@ -40,6 +40,7 @@ fn register_actions(app: &Application) {
     // GTK must be initialised first, which `Application::run` has done by the
     // time it emits `startup`. The icon theme supplies the picture by name.
     gtk4::Window::set_default_icon_name(APPLICATION_ID);
+    crate::style::install();
 
     let quit = gio::ActionEntry::builder("quit")
         .activate(|app: &Application, _, _| app.quit())

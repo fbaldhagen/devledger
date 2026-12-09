@@ -37,6 +37,7 @@ mod scan;
 mod search;
 mod search_palette;
 mod status_text;
+mod style;
 mod text;
 mod theme;
 mod views;

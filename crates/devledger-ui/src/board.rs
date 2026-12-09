@@ -157,6 +157,73 @@ pub fn column_moves(columns: &[Column], column: ColumnId) -> ColumnMoves {
     }
 }
 
+/// Where a dragged item lands when dropped on `target`, as the index the
+/// move functions take (an index among the list *without* the dragged item).
+/// `after` is whether it was dropped on the far half of `target`. `None` when
+/// the drop would not change the order (dropped on itself, or just where it
+/// already is), so nothing is written.
+///
+/// `order` is the target's list as shown; it may or may not contain `dragged`
+/// (a card dragged in from another column is not in it).
+#[must_use]
+pub fn drop_index<T: Copy + PartialEq>(
+    order: &[T],
+    dragged: T,
+    target: T,
+    after: bool,
+) -> Option<usize> {
+    if dragged == target {
+        return None;
+    }
+    let without: Vec<T> = order
+        .iter()
+        .copied()
+        .filter(|item| *item != dragged)
+        .collect();
+    let index = without.iter().position(|item| *item == target)? + usize::from(after);
+    changes_order(order, dragged, index).then_some(index)
+}
+
+/// Dropping `dragged` at the end of `order` (on the empty part of a column).
+/// The index is "past the end", which the move functions read as "last".
+/// `None` when it is already last.
+#[must_use]
+pub fn drop_at_end<T: Copy + PartialEq>(order: &[T], dragged: T) -> Option<usize> {
+    changes_order(order, dragged, order.len()).then_some(usize::MAX)
+}
+
+/// Whether placing `item` at `index` would reorder `order`.
+fn changes_order<T: Copy + PartialEq>(order: &[T], item: T, index: usize) -> bool {
+    let mut after = order.to_vec();
+    devledger_application::kanban::place(&mut after, item, index);
+    after != order
+}
+
+/// Whether a drop at `position` along a widget of `extent` is on its far half.
+#[must_use]
+pub fn is_far_half(position: f64, extent: f64) -> bool {
+    position >= extent / 2.0
+}
+
+/// How far to scroll (negative: back) while something is dragged at
+/// `position` along a view of `extent`: nothing in the middle, faster the
+/// closer to an edge.
+#[must_use]
+pub fn edge_scroll_delta(position: f64, extent: f64) -> f64 {
+    const MARGIN: f64 = 48.0;
+    const MAX_STEP: f64 = 28.0;
+    let near_start = position < MARGIN;
+    let near_end = position > extent - MARGIN;
+    // In a view too small for two margins, the closer edge wins.
+    if near_start && (!near_end || position < extent - position) {
+        -MAX_STEP * ((MARGIN - position) / MARGIN).clamp(0.0, 1.0)
+    } else if near_end {
+        MAX_STEP * ((position - (extent - MARGIN)) / MARGIN).clamp(0.0, 1.0)
+    } else {
+        0.0
+    }
+}
+
 /// A drop-down's options, where the first is "none" and a form submits the
 /// chosen index as text.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -758,5 +825,122 @@ mod tests {
                 .repository,
             None
         );
+    }
+
+    #[test]
+    fn dropping_before_or_after_a_card_picks_the_right_index() {
+        let order = [1, 2, 3, 4];
+        // From another column (9 is not in the list).
+        assert_eq!(drop_index(&order, 9, 3, false), Some(2));
+        assert_eq!(drop_index(&order, 9, 3, true), Some(3));
+        assert_eq!(drop_index(&order, 9, 1, false), Some(0));
+        assert_eq!(drop_index(&order, 9, 4, true), Some(4));
+    }
+
+    #[test]
+    fn dropping_within_a_column_counts_the_list_without_the_dragged_card() {
+        let order = [1, 2, 3, 4];
+        // Card 1 onto the far half of 3: it ends up between 3 and 4.
+        assert_eq!(drop_index(&order, 1, 3, true), Some(2));
+        // Card 1 onto the near half of 3: between 2 and 3.
+        assert_eq!(drop_index(&order, 1, 3, false), Some(1));
+        // Card 4 onto the near half of 2: between 1 and 2.
+        assert_eq!(drop_index(&order, 4, 2, false), Some(1));
+        assert_eq!(drop_index(&order, 4, 1, false), Some(0));
+        // The index really produces that order.
+        for (dragged, target, after) in [(1, 3, true), (1, 3, false), (4, 2, false), (2, 4, true)] {
+            let index = drop_index(&order, dragged, target, after).unwrap();
+            let mut result = order.to_vec();
+            devledger_application::kanban::place(&mut result, dragged, index);
+            let at = |x| result.iter().position(|v| *v == x).unwrap();
+            if after {
+                assert_eq!(at(dragged), at(target) + 1, "{dragged} after {target}");
+            } else {
+                assert_eq!(at(dragged) + 1, at(target), "{dragged} before {target}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_drop_that_changes_nothing_is_none() {
+        let order = [1, 2, 3];
+        assert_eq!(drop_index(&order, 2, 2, false), None, "onto itself");
+        assert_eq!(
+            drop_index(&order, 2, 3, false),
+            None,
+            "already just before 3"
+        );
+        assert_eq!(drop_index(&order, 2, 1, true), None, "already just after 1");
+        assert_eq!(
+            drop_index(&order, 9, 7, true),
+            None,
+            "target not in the list"
+        );
+        assert_eq!(drop_at_end(&order, 3), None, "already last");
+        assert_eq!(drop_at_end(&order, 1), Some(usize::MAX));
+        assert_eq!(
+            drop_at_end(&order, 9),
+            Some(usize::MAX),
+            "from another column"
+        );
+        assert_eq!(
+            drop_at_end(&[], 9),
+            Some(usize::MAX),
+            "into an empty column"
+        );
+    }
+
+    #[test]
+    fn the_far_half_starts_at_the_middle() {
+        assert!(!is_far_half(49.9, 100.0));
+        assert!(is_far_half(50.0, 100.0));
+        assert!(is_far_half(99.0, 100.0));
+        assert!(!is_far_half(0.0, 100.0));
+    }
+
+    fn close(a: f64, b: f64) -> bool {
+        (a - b).abs() < 1e-9
+    }
+
+    #[test]
+    fn scrolling_happens_only_near_an_edge_and_speeds_up_towards_it() {
+        let extent = 400.0;
+        assert!(close(edge_scroll_delta(200.0, extent), 0.0));
+        assert!(
+            close(edge_scroll_delta(48.0, extent), 0.0),
+            "margin starts below 48"
+        );
+        assert!(close(edge_scroll_delta(352.0, extent), 0.0));
+        assert!(
+            edge_scroll_delta(30.0, extent) < 0.0,
+            "near the start: back"
+        );
+        assert!(
+            edge_scroll_delta(370.0, extent) > 0.0,
+            "near the end: forward"
+        );
+        assert!(
+            edge_scroll_delta(5.0, extent) < edge_scroll_delta(30.0, extent),
+            "faster at the edge"
+        );
+        assert!(edge_scroll_delta(395.0, extent) > edge_scroll_delta(370.0, extent));
+        assert!(
+            (edge_scroll_delta(0.0, extent) + 28.0).abs() < 1e-9,
+            "full speed at the edge"
+        );
+        assert!(
+            (edge_scroll_delta(-20.0, extent) + 28.0).abs() < 1e-9,
+            "never faster than the maximum"
+        );
+        assert!((edge_scroll_delta(500.0, extent) - 28.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_view_too_small_for_two_margins_scrolls_towards_the_closer_edge() {
+        assert!(edge_scroll_delta(20.0, 80.0) < 0.0);
+        assert!(edge_scroll_delta(60.0, 80.0) > 0.0);
+        // Both margins overlap here (a 60 px view), so the closer edge decides.
+        assert!(edge_scroll_delta(20.0, 60.0) < 0.0);
+        assert!(edge_scroll_delta(40.0, 60.0) > 0.0);
     }
 }

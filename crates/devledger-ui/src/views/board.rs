@@ -16,7 +16,7 @@ use devledger_domain::projects::{Project, ProjectId};
 use devledger_domain::repositories::RepositoryId;
 use gtk4 as gtk;
 use gtk4::prelude::*;
-use gtk4::{gio, pango};
+use gtk4::{gdk, gio, graphene, pango};
 
 use super::journal::set_options;
 use super::{heading, parent_window};
@@ -58,6 +58,8 @@ struct Inner {
     summary: gtk::Label,
     add_column: gtk::Button,
     columns_row: gtk::Box,
+    /// The sideways scroller around the columns (it follows a drag near its edges).
+    columns_scroller: gtk::ScrolledWindow,
     state: StateStack,
     projects: RefCell<Vec<Project>>,
     selected: Cell<Option<ProjectId>>,
@@ -66,6 +68,15 @@ struct Inner {
     /// True while the picker is being filled in by code, not by the person.
     filling_picker: Cell<bool>,
     navigate: RefCell<Option<Navigate>>,
+    /// What is being dragged right now, if anything. Drops only accept what
+    /// the board itself started dragging, so nothing foreign can be dropped in.
+    dragging: Cell<Option<Dragged>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Dragged {
+    Task(TaskId),
+    Column(ColumnId),
 }
 
 /// One entry of a card or column menu.
@@ -154,6 +165,7 @@ impl BoardView {
                 summary,
                 add_column,
                 columns_row,
+                columns_scroller: scroller.clone(),
                 state,
                 projects: RefCell::new(Vec::new()),
                 selected: Cell::new(None),
@@ -161,6 +173,7 @@ impl BoardView {
                 generation: Cell::new(0),
                 filling_picker: Cell::new(false),
                 navigate: RefCell::new(None),
+                dragging: Cell::new(None),
             }
         });
         root.append(inner.state.widget());
@@ -343,10 +356,74 @@ impl Inner {
         }
     }
 
-    fn column_widget(self: &Rc<Self>, loaded: &Loaded, column: &Column) -> gtk::Frame {
+    fn column_widget(self: &Rc<Self>, loaded: &Loaded, column: &Column) -> gtk::Box {
         let tasks: Vec<&Task> = loaded.board.tasks_in(column.id).collect();
         let name = column.name.to_string();
+        let id = column.id;
 
+        let header = self.column_header(loaded, column, tasks.len());
+
+        // Cards are stacked in a plain box so each can be a drop target.
+        let list = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(8)
+            .margin_start(8)
+            .margin_end(8)
+            .margin_top(2)
+            .margin_bottom(2)
+            .valign(gtk::Align::Start)
+            .build();
+        let scroller = gtk::ScrolledWindow::builder()
+            .child(&list)
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .vexpand(true)
+            .build();
+        let order: Rc<Vec<TaskId>> = Rc::new(tasks.iter().map(|t| t.id).collect());
+        for task in &tasks {
+            list.append(&self.card(loaded, task, &order, &scroller));
+        }
+        let empty = gtk::Label::builder()
+            .label(board::empty_column_text())
+            .css_classes(["dim-label"])
+            .margin_top(6)
+            .visible(tasks.is_empty())
+            .build();
+
+        let add = gtk::Button::builder()
+            .label("Add Task…")
+            .css_classes(["flat"])
+            .margin_start(8)
+            .margin_end(8)
+            .margin_bottom(8)
+            .build();
+        add.update_property(&[gtk::accessible::Property::Label(&format!(
+            "Add a task to {name}"
+        ))]);
+        add.connect_clicked({
+            let this = Rc::clone(self);
+            move |_| this.new_task(id)
+        });
+
+        let column_box = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(6)
+            .width_request(COLUMN_WIDTH)
+            .css_classes(["kanban-column"])
+            .build();
+        column_box.append(&header);
+        column_box.append(&empty);
+        column_box.append(&scroller);
+        column_box.append(&add);
+
+        self.make_draggable(&header, &column_box, Dragged::Column(id));
+        self.accept_drops_on_column(&column_box, id, &scroller, &order);
+        column_box
+    }
+
+    /// The column's title row: name, task count and the column menu.
+    fn column_header(self: &Rc<Self>, loaded: &Loaded, column: &Column, tasks: usize) -> gtk::Box {
+        let name = column.name.to_string();
+        let id = column.id;
         let title = gtk::Label::builder()
             .label(&name)
             .xalign(0.0)
@@ -355,11 +432,10 @@ impl Inner {
             .css_classes(["heading"])
             .build();
         let count = gtk::Label::builder()
-            .label(board::task_count(tasks.len()))
+            .label(board::task_count(tasks))
             .css_classes(["dim-label", "caption"])
             .build();
-        let moves = column_moves(&loaded.board.columns, column.id);
-        let id = column.id;
+        let moves = column_moves(&loaded.board.columns, id);
         let position = loaded
             .board
             .columns
@@ -397,70 +473,21 @@ impl Inner {
         header.append(&title);
         header.append(&count);
         header.append(&menu);
-
-        let list = gtk::ListBox::builder()
-            .selection_mode(gtk::SelectionMode::None)
-            .css_classes(["boxed-list"])
-            .margin_start(8)
-            .margin_end(8)
-            .valign(gtk::Align::Start)
-            .build();
-        for task in &tasks {
-            list.append(&self.card(loaded, task));
-        }
-        // An empty list would draw a stray border line under the message.
-        list.set_visible(!tasks.is_empty());
-        let scroller = gtk::ScrolledWindow::builder()
-            .child(&list)
-            .hscrollbar_policy(gtk::PolicyType::Never)
-            .vexpand(true)
-            .build();
-        let empty = gtk::Label::builder()
-            .label(board::empty_column_text())
-            .css_classes(["dim-label"])
-            .margin_top(6)
-            .visible(tasks.is_empty())
-            .build();
-
-        let add = gtk::Button::builder()
-            .label("Add Task…")
-            .css_classes(["flat"])
-            .margin_start(8)
-            .margin_end(8)
-            .margin_bottom(8)
-            .build();
-        add.update_property(&[gtk::accessible::Property::Label(&format!(
-            "Add a task to {name}"
-        ))]);
-        add.connect_clicked({
-            let this = Rc::clone(self);
-            move |_| this.new_task(id)
-        });
-
-        let body = gtk::Box::builder()
-            .orientation(gtk::Orientation::Vertical)
-            .spacing(6)
-            .build();
-        body.append(&header);
-        body.append(&empty);
-        body.append(&scroller);
-        body.append(&add);
-        gtk::Frame::builder()
-            .child(&body)
-            .width_request(COLUMN_WIDTH)
-            .build()
+        header
     }
 
-    fn card(self: &Rc<Self>, loaded: &Loaded, task: &Task) -> gtk::Box {
+    fn card(
+        self: &Rc<Self>,
+        loaded: &Loaded,
+        task: &Task,
+        order: &Rc<Vec<TaskId>>,
+        column_scroller: &gtk::ScrolledWindow,
+    ) -> gtk::Box {
         let id = task.id;
         let title = task.title.to_string();
         let moves = card_moves(&loaded.board, id);
         let (up, down) = moves.as_ref().map_or((false, false), |m| (m.up, m.down));
-        let position = loaded
-            .board
-            .tasks_in(task.column)
-            .position(|t| t.id == id)
-            .unwrap_or(0);
+        let position = order.iter().position(|t| *t == id).unwrap_or(0);
         let column = task.column;
 
         let mut items = vec![
@@ -504,10 +531,7 @@ impl Inner {
         let card = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .spacing(2)
-            .margin_top(6)
-            .margin_bottom(6)
-            .margin_start(8)
-            .margin_end(4)
+            .css_classes(["kanban-card"])
             .build();
         card.append(&top);
         let detail = board::card_detail(task);
@@ -524,7 +548,218 @@ impl Inner {
         for link in card_links(task, &loaded.names) {
             card.append(&self.link_button(&link));
         }
+
+        self.make_draggable(&card, &card, Dragged::Task(id));
+        self.accept_drops_on_card(&card, id, column, order, column_scroller);
         card
+    }
+
+    // ---- drag and drop -------------------------------------------------
+    //
+    // The menus stay the keyboard way to do everything; dragging is the
+    // pointer way. Only what the board itself started dragging is accepted.
+
+    /// Lets `handle` be dragged, standing for `what`. `visual` is the widget
+    /// shown as the drag picture and dimmed while it is dragged.
+    fn make_draggable(
+        self: &Rc<Self>,
+        handle: &impl IsA<gtk::Widget>,
+        visual: &(impl IsA<gtk::Widget> + Clone),
+        what: Dragged,
+    ) {
+        let source = gtk::DragSource::builder()
+            .actions(gdk::DragAction::MOVE)
+            .build();
+        // The content is a fixed word: an outside program that accepts text
+        // gets nothing it could use, and the board never reads it back.
+        source.connect_prepare(|_, _, _| {
+            Some(gdk::ContentProvider::for_value(
+                &"devledger-board".to_value(),
+            ))
+        });
+        source.connect_drag_begin({
+            let this = Rc::clone(self);
+            let visual = visual.clone();
+            move |source, _| {
+                this.dragging.set(Some(what));
+                let picture = gtk::WidgetPaintable::new(Some(&visual));
+                source.set_icon(Some(&picture), 16, 16);
+                visual.add_css_class("dragging");
+            }
+        });
+        source.connect_drag_end({
+            let this = Rc::clone(self);
+            let visual = visual.clone();
+            move |_, _, _| {
+                this.dragging.set(None);
+                visual.remove_css_class("dragging");
+            }
+        });
+        handle.add_controller(source);
+    }
+
+    /// Scrolls the column scroller and, if given, a column's own scroller
+    /// while something is dragged near their edges.
+    fn follow_drag(
+        &self,
+        over: &gtk::Widget,
+        x: f64,
+        y: f64,
+        column_scroller: Option<&gtk::ScrolledWindow>,
+    ) {
+        // Pixel offsets are tiny, so narrowing to the f32 GTK uses loses nothing.
+        #[allow(clippy::cast_possible_truncation)]
+        let point = |inside: &gtk::ScrolledWindow| {
+            over.compute_point(inside, &graphene::Point::new(x as f32, y as f32))
+        };
+        if let Some(p) = point(&self.columns_scroller) {
+            let delta = board::edge_scroll_delta(
+                f64::from(p.x()),
+                f64::from(self.columns_scroller.width()),
+            );
+            if delta != 0.0 {
+                let adjustment = self.columns_scroller.hadjustment();
+                adjustment.set_value(adjustment.value() + delta);
+            }
+        }
+        if let Some(inside) = column_scroller {
+            if let Some(p) = point(inside) {
+                let delta = board::edge_scroll_delta(f64::from(p.y()), f64::from(inside.height()));
+                if delta != 0.0 {
+                    let adjustment = inside.vadjustment();
+                    adjustment.set_value(adjustment.value() + delta);
+                }
+            }
+        }
+    }
+
+    fn drop_target(
+        self: &Rc<Self>,
+        accepts: impl Fn(Dragged) -> bool + 'static,
+    ) -> gtk::DropTarget {
+        let target = gtk::DropTarget::new(String::static_type(), gdk::DragAction::MOVE);
+        // Only a drag the board started is accepted, and only if `accepts` says so.
+        target.connect_accept({
+            let this = Rc::clone(self);
+            move |_, _| this.dragging.get().is_some_and(&accepts)
+        });
+        target
+    }
+
+    /// A card takes another card dropped before or after it.
+    fn accept_drops_on_card(
+        self: &Rc<Self>,
+        card: &gtk::Box,
+        over: TaskId,
+        column: ColumnId,
+        order: &Rc<Vec<TaskId>>,
+        column_scroller: &gtk::ScrolledWindow,
+    ) {
+        let target = self.drop_target(|dragged| matches!(dragged, Dragged::Task(_)));
+        target.connect_motion({
+            let this = Rc::clone(self);
+            let card = card.clone();
+            let column_scroller = column_scroller.clone();
+            move |_, x, y| {
+                let after = board::is_far_half(y, f64::from(card.height()));
+                mark(
+                    &card,
+                    CARD_MARKERS,
+                    Some(if after { "drop-after" } else { "drop-before" }),
+                );
+                this.follow_drag(card.upcast_ref(), x, y, Some(&column_scroller));
+                gdk::DragAction::MOVE
+            }
+        });
+        target.connect_leave({
+            let card = card.clone();
+            move |_| mark(&card, CARD_MARKERS, None)
+        });
+        target.connect_drop({
+            let this = Rc::clone(self);
+            let card = card.clone();
+            let order = Rc::clone(order);
+            move |_, _, _, y| {
+                mark(&card, CARD_MARKERS, None);
+                let Some(Dragged::Task(dragged)) = this.dragging.get() else {
+                    return false;
+                };
+                let after = board::is_far_half(y, f64::from(card.height()));
+                if let Some(index) = board::drop_index(&order, dragged, over, after) {
+                    this.move_task(dragged, column, index);
+                }
+                true
+            }
+        });
+        card.add_controller(target);
+    }
+
+    /// A column takes a card dropped on its empty part (it goes last), and
+    /// another column dropped before or after it.
+    fn accept_drops_on_column(
+        self: &Rc<Self>,
+        column_box: &gtk::Box,
+        over: ColumnId,
+        column_scroller: &gtk::ScrolledWindow,
+        order: &Rc<Vec<TaskId>>,
+    ) {
+        let target = self.drop_target(|_| true);
+        target.connect_motion({
+            let this = Rc::clone(self);
+            let column_box = column_box.clone();
+            let column_scroller = column_scroller.clone();
+            move |_, x, y| {
+                let marker = match this.dragging.get() {
+                    Some(Dragged::Column(dragged)) if dragged != over => {
+                        let after = board::is_far_half(x, f64::from(column_box.width()));
+                        Some(if after { "drop-right" } else { "drop-left" })
+                    }
+                    Some(Dragged::Task(_)) => Some("drop-into"),
+                    _ => None,
+                };
+                mark(&column_box, COLUMN_MARKERS, marker);
+                this.follow_drag(column_box.upcast_ref(), x, y, Some(&column_scroller));
+                gdk::DragAction::MOVE
+            }
+        });
+        target.connect_leave({
+            let column_box = column_box.clone();
+            move |_| mark(&column_box, COLUMN_MARKERS, None)
+        });
+        target.connect_drop({
+            let this = Rc::clone(self);
+            let column_box = column_box.clone();
+            let order = Rc::clone(order);
+            move |_, _, x, _| {
+                mark(&column_box, COLUMN_MARKERS, None);
+                match this.dragging.get() {
+                    Some(Dragged::Task(dragged)) => {
+                        if let Some(index) = board::drop_at_end(&order, dragged) {
+                            this.move_task(dragged, over, index);
+                        }
+                        true
+                    }
+                    Some(Dragged::Column(dragged)) => {
+                        let after = board::is_far_half(x, f64::from(column_box.width()));
+                        let ids = this.column_ids();
+                        if let Some(index) = board::drop_index(&ids, dragged, over, after) {
+                            this.move_column(dragged, index);
+                        }
+                        true
+                    }
+                    None => false,
+                }
+            }
+        });
+        column_box.add_controller(target);
+    }
+
+    fn column_ids(&self) -> Vec<ColumnId> {
+        self.loaded
+            .borrow()
+            .as_ref()
+            .map(|l| l.board.columns.iter().map(|c| c.id).collect())
+            .unwrap_or_default()
     }
 
     fn link_button(&self, link: &CardLink) -> gtk::Button {
@@ -882,4 +1117,18 @@ fn menu_button(subject: &str, items: Vec<Entry>) -> gtk::MenuButton {
         "Actions for {subject}"
     ))]);
     button
+}
+
+const CARD_MARKERS: &[&str] = &["drop-before", "drop-after"];
+const COLUMN_MARKERS: &[&str] = &["drop-into", "drop-left", "drop-right"];
+
+/// Shows where a drop would land: removes every marker class from `widget`
+/// and adds `active`, if any. Its other classes (such as `dragging`) stay.
+fn mark(widget: &impl IsA<gtk::Widget>, markers: &[&str], active: Option<&str>) {
+    for marker in markers {
+        widget.remove_css_class(marker);
+    }
+    if let Some(active) = active {
+        widget.add_css_class(active);
+    }
 }
