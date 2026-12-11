@@ -51,7 +51,7 @@ impl Source {
 
 /// Every class this module (and the pages built from it) puts on a widget.
 #[cfg(test)]
-pub const STYLED_CLASSES: [&str; 26] = [
+pub const STYLED_CLASSES: [&str; 27] = [
     "dl-card",
     "dl-card-header",
     "dl-card-title",
@@ -60,6 +60,7 @@ pub const STYLED_CLASSES: [&str; 26] = [
     "dl-source-live",
     "dl-source-stored",
     "dl-source-cached",
+    "dl-source-problem",
     "dl-stale",
     "dl-chip",
     "chip-live",

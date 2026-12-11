@@ -13,7 +13,7 @@ use std::fmt::Write as _;
 use devledger_application::overview::{
     Concern, MAX_LIST, RecentCommit, RecentCommits, Severity, StoredOverview, concerns,
 };
-use devledger_application::ports::{RemoteSyncState, SearchTarget};
+use devledger_application::ports::{RemoteSyncState, SearchTarget, SyncOutcome};
 use devledger_application::status::{CheckoutObservation, CheckoutStatus};
 use devledger_domain::common::Timestamp;
 use devledger_domain::git::HeadState;
@@ -25,8 +25,9 @@ use crate::inventory::sync_line;
 use crate::status_text::problem_message;
 use crate::text::count;
 
-/// GitHub data older than this is called out as possibly out of date.
-pub const STALE_AFTER_MS: i64 = 24 * 60 * 60 * 1000;
+/// How old the last complete GitHub refresh may be, when no automatic refresh
+/// interval is set, before the data is called out of date.
+pub const FRESH_WITHOUT_INTERVAL_MS: i64 = 60 * 60 * 1000;
 
 type Clock<'a> = &'a dyn Fn(Timestamp) -> String;
 
@@ -235,32 +236,92 @@ pub const UPSTREAM_NOTE: &str = "Ahead and behind compare with each upstream as 
 
 // ---- cached GitHub data ----------------------------------------------------------
 
-/// How current the cached GitHub data is.
+/// How old the last complete refresh may be and still count as fresh: twice
+/// the automatic interval, or an hour when there is no interval (`0`).
+#[must_use]
+pub fn fresh_limit_ms(interval_minutes: u32) -> i64 {
+    if interval_minutes == 0 {
+        FRESH_WITHOUT_INTERVAL_MS
+    } else {
+        i64::from(interval_minutes).saturating_mul(2 * 60 * 1000)
+    }
+}
+
+/// How much the cached GitHub data can be trusted right now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GithubTone {
+    /// The last refresh was complete and recent enough.
+    Fresh,
+    /// Never refreshed, incomplete, or old.
+    Attention,
+    /// The last attempt failed, GitHub asked to wait, or the person is signed out.
+    Problem,
+}
+
+/// What the GitHub card says: the data is always provider data cached
+/// locally, and the tone says whether it is current enough to rely on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GithubLine {
     pub text: String,
-    /// Incomplete, failed or old: draw attention.
-    pub warn: bool,
+    /// The chip in the card header; always starts with `Cached`.
+    pub chip: String,
+    pub tone: GithubTone,
 }
 
 #[must_use]
 pub fn github_line(
     state: &RemoteSyncState,
     signed_in: bool,
+    interval_minutes: u32,
     time: Clock<'_>,
     now: Timestamp,
 ) -> GithubLine {
     let line = sync_line(state, signed_in, time, now);
+    let limit = fresh_limit_ms(interval_minutes);
     let old = state
-        .last_success_at
-        .is_some_and(|at| now.unix_millis().saturating_sub(at.unix_millis()) > STALE_AFTER_MS);
-    let mut text = format!("Cached · {}", line.text);
-    if old {
-        text.push_str(" This data is more than a day old and may be out of date.");
+        .last_complete_at
+        .is_none_or(|at| now.unix_millis().saturating_sub(at.unix_millis()) > limit);
+    let waiting = state.wait_remaining(now).is_some();
+    let attempted = state.last_attempt_at.is_some();
+    let tone = if state.outcome == SyncOutcome::Failed || waiting || (!signed_in && attempted) {
+        GithubTone::Problem
+    } else if old || matches!(state.outcome, SyncOutcome::Partial | SyncOutcome::Truncated) {
+        GithubTone::Attention
+    } else {
+        GithubTone::Fresh
+    };
+    let mut text = line.text;
+    if old && state.last_complete_at.is_some() {
+        let _ = write!(
+            text,
+            " Older than {}: refresh to bring it up to date.",
+            limit_text(limit)
+        );
     }
+    let chip = match tone {
+        GithubTone::Fresh => "Cached · fresh",
+        GithubTone::Attention if old && state.last_complete_at.is_some() => "Cached · old",
+        GithubTone::Attention
+            if state.last_complete_at.is_none() && state.last_success_at.is_none() =>
+        {
+            "Cached · not refreshed"
+        }
+        GithubTone::Attention => "Cached · incomplete",
+        GithubTone::Problem => "Cached · problem",
+    };
     GithubLine {
         text,
-        warn: line.warn || old,
+        chip: chip.to_owned(),
+        tone,
+    }
+}
+
+fn limit_text(limit_ms: i64) -> String {
+    let minutes = u32::try_from(limit_ms / 60_000).unwrap_or(u32::MAX);
+    if minutes >= 120 && minutes % 60 == 0 {
+        count(minutes / 60, "hour")
+    } else {
+        count(minutes, "minute")
     }
 }
 
@@ -1120,37 +1181,98 @@ mod tests {
         state
     }
 
+    const MIN: i64 = 60_000;
+
+    fn line(state: &RemoteSyncState, signed_in: bool, interval: u32, now: i64) -> GithubLine {
+        github_line(state, signed_in, interval, &time, at(now))
+    }
+
     #[test]
-    fn github_data_is_labelled_cached_and_is_stale_only_after_a_day() {
+    fn the_limit_is_twice_the_interval_or_an_hour_without_one() {
+        assert_eq!(fresh_limit_ms(0), 60 * MIN);
+        assert_eq!(fresh_limit_ms(15), 30 * MIN);
+        assert_eq!(fresh_limit_ms(60), 120 * MIN);
+    }
+
+    #[test]
+    fn a_complete_recent_refresh_is_fresh_and_exactly_at_the_limit_still_is() {
         let state = synced(1_000);
-        let just_fresh = at(1_000 + STALE_AFTER_MS);
-        let old = at(1_000 + STALE_AFTER_MS + 1);
-
-        let fresh = github_line(&state, true, &time, just_fresh);
-        let aged = github_line(&state, true, &time, old);
-
-        assert!(fresh.text.starts_with("Cached · Last refreshed T1000"));
-        assert!(!fresh.warn);
-        assert!(aged.warn);
-        assert!(aged.text.contains("more than a day old"));
+        let fresh = line(&state, true, 0, 1_000 + 60 * MIN);
+        assert_eq!(fresh.tone, GithubTone::Fresh);
+        assert_eq!(fresh.chip, "Cached · fresh");
+        assert!(fresh.text.starts_with("Last refreshed T1000"));
+        let old = line(&state, true, 0, 1_000 + 60 * MIN + 1);
+        assert_eq!(old.tone, GithubTone::Attention);
+        assert_eq!(old.chip, "Cached · old");
+        assert!(old.text.contains("Older than 60 minutes"));
     }
 
     #[test]
-    fn data_that_was_never_fetched_is_not_called_stale() {
+    fn the_interval_moves_the_limit() {
+        let state = synced(0);
+        assert_eq!(line(&state, true, 30, 59 * MIN).tone, GithubTone::Fresh);
+        assert_eq!(line(&state, true, 30, 61 * MIN).tone, GithubTone::Attention);
+        assert!(
+            line(&state, true, 60, 121 * MIN)
+                .text
+                .contains("Older than 2 hours")
+        );
+    }
+
+    #[test]
+    fn data_that_was_never_fetched_needs_attention_but_is_not_a_problem() {
         let never = RemoteSyncState::never(Provider::GitHub);
-        let line = github_line(&never, false, &time, at(10 * STALE_AFTER_MS));
-        assert!(!line.warn);
-        assert!(!line.text.contains("a day old"));
-        assert!(line.text.contains("Sign in to GitHub"));
+        let signed_out = line(&never, false, 0, 10_000 * MIN);
+        assert_eq!(signed_out.tone, GithubTone::Attention);
+        assert_eq!(signed_out.chip, "Cached · not refreshed");
+        assert!(signed_out.text.contains("Sign in to GitHub"));
+        assert!(!signed_out.text.contains("Older than"));
+        assert_eq!(line(&never, true, 0, 0).tone, GithubTone::Attention);
     }
 
     #[test]
-    fn a_failed_refresh_stays_a_warning_even_when_the_data_is_recent() {
+    fn a_failed_refresh_is_a_problem_even_when_the_data_is_recent() {
         let mut state = synced(1_000);
-        state.outcome = devledger_application::ports::SyncOutcome::Failed;
-        let line = github_line(&state, true, &time, at(2_000));
-        assert!(line.warn);
-        assert!(!line.text.contains("a day old"));
+        state.outcome = SyncOutcome::Failed;
+        let result = line(&state, true, 0, 2_000);
+        assert_eq!(result.tone, GithubTone::Problem);
+        assert_eq!(result.chip, "Cached · problem");
+    }
+
+    #[test]
+    fn a_rate_limit_wait_is_a_problem_until_it_passes() {
+        let mut state = synced(0);
+        state.retry_not_before = Some(at(10 * MIN));
+        assert_eq!(line(&state, true, 0, 5 * MIN).tone, GithubTone::Problem);
+        assert_eq!(line(&state, true, 0, 10 * MIN).tone, GithubTone::Fresh);
+    }
+
+    #[test]
+    fn being_signed_out_after_a_refresh_is_a_problem() {
+        let state = synced(1_000);
+        let result = line(&state, false, 0, 2_000);
+        assert_eq!(result.tone, GithubTone::Problem);
+        assert!(result.text.contains("Signed out"));
+    }
+
+    #[test]
+    fn an_incomplete_refresh_needs_attention_however_recent() {
+        let mut state = synced(1_000);
+        state.outcome = SyncOutcome::Partial;
+        assert_eq!(line(&state, true, 0, 2_000).tone, GithubTone::Attention);
+        state.outcome = SyncOutcome::Truncated;
+        let result = line(&state, true, 0, 2_000);
+        assert_eq!(result.tone, GithubTone::Attention);
+        assert_eq!(result.chip, "Cached · incomplete");
+    }
+
+    #[test]
+    fn age_counts_from_the_last_complete_refresh_not_the_last_partial_one() {
+        let mut state = synced(0);
+        state.outcome = SyncOutcome::Partial;
+        state.last_success_at = Some(at(100 * MIN));
+        let result = line(&state, true, 0, 101 * MIN);
+        assert_eq!(result.chip, "Cached · old");
     }
 
     // ---- stored lists ----

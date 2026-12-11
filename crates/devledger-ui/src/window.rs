@@ -65,7 +65,7 @@ pub fn build(
         &remote_refresh,
         Rc::clone(&open_in_explorer),
     ));
-    let overview = Rc::new(OverviewView::new(&ctx));
+    let overview = Rc::new(OverviewView::new(&ctx, &remote_refresh));
     let settings = SettingsView::new(&ctx, &scan, &remote_refresh);
     let journal = Rc::new(JournalView::new(&ctx));
     let decisions = Rc::new(DecisionsView::new(&ctx));

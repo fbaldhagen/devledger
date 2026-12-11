@@ -10,7 +10,7 @@ use std::rc::{Rc, Weak};
 
 use devledger_application::ApplicationResult;
 use devledger_application::overview::{RecentCommits, Severity, StoredOverview};
-use devledger_application::ports::SearchTarget;
+use devledger_application::ports::{RemoteSyncState, SearchTarget};
 use devledger_application::status::CheckoutStatus;
 use devledger_domain::common::Timestamp;
 use devledger_domain::repositories::LocalCheckoutId;
@@ -22,10 +22,13 @@ use crate::components::{Card, Source, StateStack, chip, first_available};
 use crate::context::UiContext;
 use crate::errors::user_message;
 use crate::format;
+use crate::inventory::refresh_summary;
 use crate::navigation::Section;
 use crate::overview::{
-    self, AttentionRow, GithubLine, ItemRow, Shown, UPSTREAM_NOTE, actions_more, follow_ups_more,
+    self, AttentionRow, GithubLine, GithubTone, ItemRow, Shown, UPSTREAM_NOTE, actions_more,
+    follow_ups_more,
 };
+use crate::remote::{RefreshOutcome, RefreshState, RemoteRefreshController};
 
 pub(super) type Navigate = Rc<dyn Fn(SearchTarget)>;
 pub(super) type OpenCheckout = Rc<dyn Fn(LocalCheckoutId)>;
@@ -34,6 +37,35 @@ pub(super) type OpenCheckout = Rc<dyn Fn(LocalCheckoutId)>;
 struct Loaded {
     stored: StoredOverview,
     signed_in: bool,
+    /// The automatic refresh interval in minutes; `0` is off. It sets how old
+    /// the GitHub data may be before the card stops calling it fresh.
+    interval_minutes: u32,
+}
+
+/// What the GitHub card reads besides the stored overview.
+struct GithubReading {
+    sync: RemoteSyncState,
+    signed_in: bool,
+    interval_minutes: u32,
+}
+
+fn read_github(services: &devledger_application::AppServices) -> ApplicationResult<GithubReading> {
+    // A locked keyring or unreadable preferences must not hide the overview.
+    let signed_in = services.github.status().is_ok_and(|status| {
+        matches!(
+            status.state,
+            devledger_application::github::AccountState::SignedIn { .. }
+        )
+    });
+    let interval_minutes = services
+        .preferences
+        .load()
+        .map_or(0, |preferences| preferences.github_refresh_minutes);
+    Ok(GithubReading {
+        sync: services.remote.state()?,
+        signed_in,
+        interval_minutes,
+    })
 }
 
 pub(super) enum Live {
@@ -59,6 +91,9 @@ pub struct OverviewView {
 
 struct Inner {
     ctx: UiContext,
+    refresh: RemoteRefreshController,
+    /// What the last refresh the person started said, until the next one.
+    refresh_note: RefCell<Option<String>>,
     state: StateStack,
     sections: gtk::Box,
     data: RefCell<Option<Data>>,
@@ -69,7 +104,7 @@ struct Inner {
 }
 
 impl OverviewView {
-    pub fn new(ctx: &UiContext) -> Self {
+    pub fn new(ctx: &UiContext, refresh: &RemoteRefreshController) -> Self {
         let inner = Rc::new_cyclic(|me: &Weak<Inner>| {
             let sections = gtk::Box::builder()
                 .orientation(gtk::Orientation::Vertical)
@@ -93,6 +128,8 @@ impl OverviewView {
             });
             Inner {
                 ctx: ctx.clone(),
+                refresh: refresh.clone(),
+                refresh_note: RefCell::new(None),
                 state,
                 sections,
                 data: RefCell::new(None),
@@ -100,6 +137,12 @@ impl OverviewView {
                 running: RefCell::new(None),
                 navigate: RefCell::new(None),
                 open_checkout: RefCell::new(None),
+            }
+        });
+        let weak = Rc::downgrade(&inner);
+        refresh.subscribe(move |state| {
+            if let Some(inner) = weak.upgrade() {
+                inner.on_refresh_state(state);
             }
         });
         Self { inner }
@@ -137,14 +180,12 @@ impl Inner {
         self.ctx.call(
             |services| -> ApplicationResult<Loaded> {
                 let stored = services.overview.stored()?;
-                // A locked keyring must not hide the overview.
-                let signed_in = services.github.status().is_ok_and(|status| {
-                    matches!(
-                        status.state,
-                        devledger_application::github::AccountState::SignedIn { .. }
-                    )
-                });
-                Ok(Loaded { stored, signed_in })
+                let github = read_github(services)?;
+                Ok(Loaded {
+                    stored,
+                    signed_in: github.signed_in,
+                    interval_minutes: github.interval_minutes,
+                })
             },
             move |result| {
                 if this.generation.get() != generation {
@@ -156,6 +197,58 @@ impl Inner {
                 }
             },
         );
+    }
+
+    /// The GitHub card follows the shared refresh controller: it shows a
+    /// running refresh, and re-reads only the sync state when one ends.
+    fn on_refresh_state(self: &Rc<Self>, state: &RefreshState) {
+        match state {
+            RefreshState::Idle => {}
+            RefreshState::Running => {
+                self.refresh_note.borrow_mut().take();
+                self.render_if_loaded();
+            }
+            RefreshState::Finished { outcome, automatic } => {
+                // Automatic failures are recorded in the sync state, which
+                // the card shows; only the person's own request gets a note.
+                if !automatic {
+                    *self.refresh_note.borrow_mut() = Some(match outcome {
+                        RefreshOutcome::Done(report) => refresh_summary(report),
+                        RefreshOutcome::Failed(message) => message.clone(),
+                    });
+                }
+                self.reload_github();
+            }
+        }
+    }
+
+    fn render_if_loaded(&self) {
+        if self.data.borrow().is_some() {
+            self.render();
+        }
+    }
+
+    /// Re-reads the sync state alone: no Git process is started again.
+    fn reload_github(self: &Rc<Self>) {
+        let generation = self.generation.get();
+        let this = Rc::clone(self);
+        self.ctx.call(read_github, move |result| {
+            // A full reload that started meanwhile reads this too.
+            if this.generation.get() != generation {
+                return;
+            }
+            match result {
+                Ok(reading) => {
+                    if let Some(data) = this.data.borrow_mut().as_mut() {
+                        data.loaded.stored.sync = reading.sync;
+                        data.loaded.signed_in = reading.signed_in;
+                        data.loaded.interval_minutes = reading.interval_minutes;
+                    }
+                    this.render_if_loaded();
+                }
+                Err(error) => tracing::warn!(%error, "could not re-read the GitHub state"),
+            }
+        });
     }
 
     fn stored_arrived(self: &Rc<Self>, loaded: Loaded, generation: u64) {
@@ -246,16 +339,9 @@ impl Inner {
         let second = column();
         first.append(self.local_section(data, &time).widget());
         first.append(self.commits_section(data, &time).widget());
-        first.append(
-            github_section(&overview::github_line(
-                &stored.sync,
-                data.loaded.signed_in,
-                &time,
-                now,
-            ))
-            .widget(),
-        );
 
+        // A short, status-like card: first, so it is never below the fold.
+        second.append(self.github_card(data, &time, now).widget());
         let actions = overview::action_rows(stored, &time);
         second.append(
             self.items_section("Next actions", "Stored here", &actions, actions_more)
@@ -371,6 +457,38 @@ impl Inner {
             empty_text(title),
             self.navigate.borrow().as_ref(),
         )
+    }
+
+    /// The GitHub card: tone says how far the cached data can be trusted,
+    /// and the button asks for a refresh through the shared controller.
+    fn github_card(&self, data: &Data, time: &dyn Fn(Timestamp) -> String, now: Timestamp) -> Card {
+        let line = overview::github_line(
+            &data.loaded.stored.sync,
+            data.loaded.signed_in,
+            data.loaded.interval_minutes,
+            time,
+            now,
+        );
+        let running = self.refresh.is_running();
+        let card = github_card(&line);
+        let button = gtk::Button::builder()
+            .label(if running { "Refreshing…" } else { "Refresh" })
+            .sensitive(!running && data.loaded.signed_in)
+            .valign(gtk::Align::Center)
+            .tooltip_text(if data.loaded.signed_in {
+                "List your GitHub repositories again"
+            } else {
+                "Sign in to GitHub in Settings first"
+            })
+            .build();
+        let refresh = self.refresh.clone();
+        button.connect_clicked(move |_| refresh.start(false));
+        card.add_action(&button);
+        card.append(&note(&line.text));
+        if let Some(text) = self.refresh_note.borrow().as_deref() {
+            card.append(&note(text));
+        }
+        card
     }
 
     fn commits_section(&self, data: &Data, time: &dyn Fn(Timestamp) -> String) -> Card {
@@ -492,12 +610,19 @@ fn empty_text(section: &str) -> &'static str {
     }
 }
 
-fn github_section(line: &GithubLine) -> Card {
-    let card = section("GitHub", "Cached · not a live reading");
-    if line.warn {
+/// A card whose chip and edge say whether the cached GitHub data is fresh
+/// (green), needs attention (amber) or has a problem (red).
+fn github_card(line: &GithubLine) -> Card {
+    let (chip_class, card_class) = match line.tone {
+        GithubTone::Fresh => ("chip-live", "dl-source-live"),
+        GithubTone::Attention => ("chip-cached", "dl-source-cached"),
+        GithubTone::Problem => ("sev-problem", "dl-source-problem"),
+    };
+    let card = Card::plain("GitHub", Some((&line.chip, chip_class)));
+    card.widget().add_css_class(card_class);
+    if line.tone == GithubTone::Attention {
         card.widget().add_css_class("dl-stale");
     }
-    card.append(&note(&line.text));
     card
 }
 
