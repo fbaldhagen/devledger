@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -10,7 +11,7 @@ use devledger_domain::git::{
 use devledger_domain::journal::{EntryInput, FollowUp, JournalEntry};
 use devledger_domain::next_actions::{ActionStatus, NextActionInput};
 use devledger_domain::projects::{Project, ProjectName, ProjectRepositoryLink};
-use devledger_domain::repositories::{LocalCheckout, Repository, RepositoryName};
+use devledger_domain::repositories::{LocalCheckout, LocalCheckoutId, Repository, RepositoryName};
 
 use super::service::commit_sources;
 use super::*;
@@ -476,10 +477,13 @@ async fn recent_commits_are_newest_first_and_bounded() {
     let statuses = register(&w, 6);
     let stored = w.service.stored().unwrap();
 
-    let result = w.service.recent_commits(&stored, &statuses).await;
+    let result = w
+        .service
+        .recent_commits(&stored, &statuses, &RecentCommitSettings::default())
+        .await;
 
     assert_eq!(result.read, 6);
-    assert_eq!(result.commits.len(), MAX_RECENT_COMMITS);
+    assert_eq!(result.commits.len(), DEFAULT_RECENT_COMMITS);
     let times: Vec<_> = result
         .commits
         .iter()
@@ -490,7 +494,7 @@ async fn recent_commits_are_newest_first_and_bounded() {
     let asked = history.last_request().unwrap();
     assert_eq!(
         asked.limit,
-        COMMITS_PER_CHECKOUT + 1,
+        DEFAULT_COMMITS_PER_CHECKOUT + 1,
         "one extra learns about more pages"
     );
 }
@@ -502,7 +506,10 @@ async fn history_is_asked_of_a_bounded_number_of_checkouts() {
     let statuses = register(&w, MAX_COMMIT_SOURCES + 5);
     let stored = w.service.stored().unwrap();
 
-    let result = w.service.recent_commits(&stored, &statuses).await;
+    let result = w
+        .service
+        .recent_commits(&stored, &statuses, &RecentCommitSettings::default())
+        .await;
 
     assert_eq!(history.calls.load(Ordering::SeqCst), MAX_COMMIT_SOURCES);
     assert_eq!(result.read, MAX_COMMIT_SOURCES);
@@ -516,7 +523,10 @@ async fn a_checkout_whose_history_cannot_be_read_is_counted_not_fatal() {
     let statuses = register(&w, 3);
     let stored = w.service.stored().unwrap();
 
-    let result = w.service.recent_commits(&stored, &statuses).await;
+    let result = w
+        .service
+        .recent_commits(&stored, &statuses, &RecentCommitSettings::default())
+        .await;
 
     assert!(result.commits.is_empty());
     assert_eq!((result.read, result.failed), (0, 3));
@@ -531,7 +541,11 @@ async fn unreadable_checkouts_cost_no_git_process() {
 
     let result = w
         .service
-        .recent_commits(&stored, &[status(&gone, CheckoutObservation::PathMissing)])
+        .recent_commits(
+            &stored,
+            &[status(&gone, CheckoutObservation::PathMissing)],
+            &RecentCommitSettings::default(),
+        )
         .await;
 
     assert_eq!(history.calls.load(Ordering::SeqCst), 0);
@@ -549,10 +563,181 @@ async fn commits_with_the_same_time_come_in_a_fixed_order() {
     let statuses = register(&w, 1);
     let stored = w.service.stored().unwrap();
 
-    let result = w.service.recent_commits(&stored, &statuses).await;
+    let result = w
+        .service
+        .recent_commits(&stored, &statuses, &RecentCommitSettings::default())
+        .await;
 
     let ids: Vec<_> = result.commits.iter().map(|c| c.commit.id.clone()).collect();
     assert_eq!(ids, vec![commit_id(1), commit_id(2)]);
+}
+
+fn settings(per_checkout: usize, total: usize, sources: CommitSources) -> RecentCommitSettings {
+    RecentCommitSettings::new(per_checkout, total, sources).unwrap()
+}
+
+fn many_commits(count: i64) -> Vec<CommitSummary> {
+    (1..=count)
+        .rev()
+        .map(|n| commit(usize::try_from(n).unwrap(), n * 10))
+        .collect()
+}
+
+#[tokio::test]
+async fn the_settings_decide_how_many_commits_are_read_from_each_checkout() {
+    let history = Arc::new(FakeHistory::with_commits(many_commits(12)));
+    let w = world_with(&history);
+    let statuses = register(&w, 2);
+    let stored = w.service.stored().unwrap();
+
+    for per_checkout in [1, 5, 10] {
+        let result = w
+            .service
+            .recent_commits(
+                &stored,
+                &statuses,
+                &settings(per_checkout, 30, CommitSources::All),
+            )
+            .await;
+        assert_eq!(
+            history.last_request().unwrap().limit,
+            per_checkout + 1,
+            "one extra learns about more pages"
+        );
+        assert_eq!(result.commits.len(), 2 * per_checkout);
+    }
+}
+
+#[tokio::test]
+async fn the_total_in_the_settings_cuts_the_list_newest_first() {
+    let history = Arc::new(FakeHistory::with_commits(many_commits(12)));
+    let w = world_with(&history);
+    let statuses = register(&w, 4);
+    let stored = w.service.stored().unwrap();
+
+    let result = w
+        .service
+        .recent_commits(&stored, &statuses, &settings(10, 5, CommitSources::All))
+        .await;
+
+    assert_eq!(result.commits.len(), 5);
+    assert_eq!(result.read, 4, "every checkout was still read");
+    let newest = result.commits[0].commit.committed_at;
+    assert_eq!(newest, at(120));
+}
+
+fn registered(w: &World, count: usize) -> (Vec<LocalCheckout>, Vec<CheckoutStatus>) {
+    let checkouts: Vec<_> = (0..count)
+        .map(|n| checkout(w, &format!("/repo-{n:03}"), None))
+        .collect();
+    let statuses = checkouts
+        .iter()
+        .map(|c| status(c, observe(snapshot())))
+        .collect();
+    (checkouts, statuses)
+}
+
+#[tokio::test]
+async fn only_the_chosen_checkouts_are_asked_and_the_rest_are_counted() {
+    let history = Arc::new(FakeHistory::with_commits(vec![commit(1, 1)]));
+    let w = world_with(&history);
+    let (checkouts, statuses) = registered(&w, 5);
+    let stored = w.service.stored().unwrap();
+    let chosen = CommitSources::Chosen([checkouts[1].id, checkouts[3].id].into_iter().collect());
+
+    let result = w
+        .service
+        .recent_commits(&stored, &statuses, &settings(3, 12, chosen))
+        .await;
+
+    assert_eq!(history.calls.load(Ordering::SeqCst), 2);
+    assert_eq!((result.read, result.excluded, result.skipped), (2, 3, 0));
+}
+
+#[tokio::test]
+async fn choosing_no_checkout_reads_no_history_at_all() {
+    let history = Arc::new(FakeHistory::with_commits(vec![commit(1, 1)]));
+    let w = world_with(&history);
+    let (_checkouts, statuses) = registered(&w, 3);
+    let stored = w.service.stored().unwrap();
+
+    let result = w
+        .service
+        .recent_commits(
+            &stored,
+            &statuses,
+            &settings(3, 12, CommitSources::Chosen(HashSet::new())),
+        )
+        .await;
+
+    assert_eq!(history.calls.load(Ordering::SeqCst), 0);
+    assert!(result.commits.is_empty());
+    assert_eq!((result.read, result.excluded), (0, 3));
+}
+
+#[tokio::test]
+async fn a_checkout_that_is_not_readable_is_never_counted_as_left_out_by_choice() {
+    let history = Arc::new(FakeHistory::with_commits(vec![commit(1, 1)]));
+    let w = world_with(&history);
+    let (mut checkouts, mut statuses) = registered(&w, 2);
+    let gone = checkout(&w, "/gone", None);
+    statuses.push(status(&gone, CheckoutObservation::PathMissing));
+    checkouts.push(gone);
+    let stored = w.service.stored().unwrap();
+
+    let result = w
+        .service
+        .recent_commits(
+            &stored,
+            &statuses,
+            &settings(3, 12, CommitSources::Chosen(HashSet::new())),
+        )
+        .await;
+
+    assert_eq!(result.excluded, 2, "only the two readable ones");
+}
+
+#[tokio::test]
+async fn a_choice_naming_a_checkout_that_no_longer_exists_is_harmless() {
+    let history = Arc::new(FakeHistory::with_commits(vec![commit(1, 1)]));
+    let w = world_with(&history);
+    let (checkouts, statuses) = registered(&w, 2);
+    let stored = w.service.stored().unwrap();
+    let chosen = CommitSources::Chosen(
+        [checkouts[0].id, LocalCheckoutId::generate()]
+            .into_iter()
+            .collect(),
+    );
+
+    let result = w
+        .service
+        .recent_commits(&stored, &statuses, &settings(3, 12, chosen))
+        .await;
+
+    assert_eq!((result.read, result.excluded), (1, 1));
+}
+
+#[tokio::test]
+async fn the_cap_on_checkouts_applies_after_the_choice() {
+    let history = Arc::new(FakeHistory::with_commits(vec![commit(1, 1)]));
+    let w = world_with(&history);
+    let (checkouts, statuses) = registered(&w, MAX_COMMIT_SOURCES + 5);
+    let stored = w.service.stored().unwrap();
+    // Everything but the last three.
+    let chosen = CommitSources::Chosen(
+        checkouts[..MAX_COMMIT_SOURCES + 2]
+            .iter()
+            .map(|c| c.id)
+            .collect(),
+    );
+
+    let result = w
+        .service
+        .recent_commits(&stored, &statuses, &settings(3, 12, chosen))
+        .await;
+
+    assert_eq!(history.calls.load(Ordering::SeqCst), MAX_COMMIT_SOURCES);
+    assert_eq!((result.skipped, result.excluded), (2, 3));
 }
 
 // ---- one project's stored overview ----------------------------------------

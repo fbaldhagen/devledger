@@ -11,6 +11,7 @@ use devledger_domain::repositories::{LocalCheckout, LocalCheckoutId, Provider, R
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 
+use super::settings::{RecentCommitSettings, choose_sources};
 use crate::error::{ApplicationError, ApplicationResult};
 use crate::history::HistoryService;
 use crate::ports::{
@@ -25,13 +26,9 @@ use crate::status::{CheckoutObservation, CheckoutStatus};
 pub const MAX_LIST: usize = 8;
 /// Recent notes and decisions the Overview lists.
 pub const RECENT_LIST: usize = 5;
-/// Commits read from each checkout.
-pub const COMMITS_PER_CHECKOUT: usize = 3;
 /// Checkouts asked for recent commits. Each costs a Git process, so the
 /// number is bounded however many checkouts are registered.
 pub const MAX_COMMIT_SOURCES: usize = 40;
-/// Commits the Overview lists, newest first.
-pub const MAX_RECENT_COMMITS: usize = 12;
 /// Git processes running at once for recent commits.
 const COMMIT_CONCURRENCY: usize = 4;
 
@@ -67,12 +64,14 @@ pub struct RecentCommit {
 /// What reading recent history across checkouts produced.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct RecentCommits {
-    /// Newest first, at most [`MAX_RECENT_COMMITS`].
+    /// Newest first, at most the total in the settings.
     pub commits: Vec<RecentCommit>,
     /// Checkouts whose history was read successfully.
     pub read: usize,
     /// Checkouts left out because of [`MAX_COMMIT_SOURCES`].
     pub skipped: usize,
+    /// Readable checkouts the person's own choice leaves out.
+    pub excluded: usize,
     /// Checkouts whose history could not be read.
     pub failed: usize,
 }
@@ -216,20 +215,23 @@ impl OverviewService {
 
     /// The newest commits across the checkouts `statuses` read successfully.
     ///
-    /// Checkouts of repositories that belong to an active project come first,
-    /// then the rest, up to [`MAX_COMMIT_SOURCES`]. A checkout whose history
-    /// cannot be read is counted, never fatal. Dropping the future cancels the
-    /// Git processes it started.
+    /// Only the checkouts the settings include are asked. Those of
+    /// repositories that belong to an active project come first, then the
+    /// rest, up to [`MAX_COMMIT_SOURCES`]. A checkout whose history cannot be
+    /// read is counted, never fatal. Dropping the future cancels the Git
+    /// processes it started.
     pub async fn recent_commits(
         &self,
         stored: &StoredOverview,
         statuses: &[CheckoutStatus],
+        settings: &RecentCommitSettings,
     ) -> RecentCommits {
-        let sources = commit_sources(stored, statuses);
-        let skipped = sources.len().saturating_sub(MAX_COMMIT_SOURCES);
+        let chosen = choose_sources(commit_sources(stored, statuses), settings.sources());
+        let skipped = chosen.included.len().saturating_sub(MAX_COMMIT_SOURCES);
+        let (per_checkout, total) = (settings.per_checkout(), settings.total());
         let permits = Arc::new(Semaphore::new(COMMIT_CONCURRENCY));
         let mut tasks = JoinSet::new();
-        for (checkout, path) in sources.into_iter().take(MAX_COMMIT_SOURCES) {
+        for (checkout, path) in chosen.included.into_iter().take(MAX_COMMIT_SOURCES) {
             let (history, permits) = (self.history.clone(), Arc::clone(&permits));
             tasks.spawn(async move {
                 let _permit = permits.acquire_owned().await.ok()?;
@@ -238,7 +240,7 @@ impl OverviewService {
                         &path,
                         HistorySelection::AllRefs { include_head: true },
                         0,
-                        COMMITS_PER_CHECKOUT,
+                        per_checkout,
                     )
                     .await;
                 Some((checkout, page))
@@ -247,6 +249,7 @@ impl OverviewService {
 
         let mut result = RecentCommits {
             skipped,
+            excluded: chosen.excluded,
             ..RecentCommits::default()
         };
         while let Some(joined) = tasks.join_next().await {
@@ -276,7 +279,7 @@ impl OverviewService {
                 .cmp(&a.commit.committed_at)
                 .then_with(|| a.commit.id.to_string().cmp(&b.commit.id.to_string()))
         });
-        result.commits.truncate(MAX_RECENT_COMMITS);
+        result.commits.truncate(total);
         result
     }
 }

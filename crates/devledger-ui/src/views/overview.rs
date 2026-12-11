@@ -9,7 +9,9 @@ use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
 use devledger_application::ApplicationResult;
-use devledger_application::overview::{RecentCommits, Severity, StoredOverview};
+use devledger_application::overview::{
+    RecentCommitSettings, RecentCommits, Severity, StoredOverview,
+};
 use devledger_application::ports::{RemoteSyncState, SearchTarget};
 use devledger_application::status::CheckoutStatus;
 use devledger_domain::common::Timestamp;
@@ -17,7 +19,9 @@ use devledger_domain::repositories::LocalCheckoutId;
 use gtk4 as gtk;
 use gtk4::prelude::*;
 
+use super::commit_menu::{self, MenuInput};
 use crate::bridge::TaskHandle;
+use crate::commit_menu as menu_rules;
 use crate::components::{Card, Source, StateStack, chip, first_available};
 use crate::context::UiContext;
 use crate::errors::user_message;
@@ -40,6 +44,8 @@ struct Loaded {
     /// The automatic refresh interval in minutes; `0` is off. It sets how old
     /// the GitHub data may be before the card stops calling it fresh.
     interval_minutes: u32,
+    /// How many recent commits to list and from where.
+    commit_settings: RecentCommitSettings,
 }
 
 /// What the GitHub card reads besides the stored overview.
@@ -94,6 +100,11 @@ struct Inner {
     refresh: RemoteRefreshController,
     /// What the last refresh the person started said, until the next one.
     refresh_note: RefCell<Option<String>>,
+    /// The "Show…" button. One button for the life of the view, so an open
+    /// menu is not destroyed when the page is drawn again.
+    commit_menu: gtk::MenuButton,
+    /// Set when the commit choice could not be saved.
+    commit_note: RefCell<Option<String>>,
     state: StateStack,
     sections: gtk::Box,
     data: RefCell<Option<Data>>,
@@ -126,10 +137,26 @@ impl OverviewView {
                     inner.reload();
                 }
             });
+            let menu = commit_menu::button(
+                {
+                    let me = me.clone();
+                    Rc::new(move || me.upgrade().and_then(|inner| inner.menu_input()))
+                },
+                {
+                    let me = me.clone();
+                    Rc::new(move |settings| {
+                        if let Some(inner) = me.upgrade() {
+                            inner.commit_settings_chosen(settings);
+                        }
+                    })
+                },
+            );
             Inner {
                 ctx: ctx.clone(),
                 refresh: refresh.clone(),
                 refresh_note: RefCell::new(None),
+                commit_menu: menu,
+                commit_note: RefCell::new(None),
                 state,
                 sections,
                 data: RefCell::new(None),
@@ -181,10 +208,16 @@ impl Inner {
             |services| -> ApplicationResult<Loaded> {
                 let stored = services.overview.stored()?;
                 let github = read_github(services)?;
+                // Unreadable preferences must not hide the overview either.
+                let commit_settings = services
+                    .preferences
+                    .recent_commit_settings()
+                    .unwrap_or_default();
                 Ok(Loaded {
                     stored,
                     signed_in: github.signed_in,
                     interval_minutes: github.interval_minutes,
+                    commit_settings,
                 })
             },
             move |result| {
@@ -286,24 +319,118 @@ impl Inner {
         generation: u64,
     ) {
         let this = Rc::clone(self);
-        let stored = self
-            .data
-            .borrow()
-            .as_ref()
-            .map(|data| data.loaded.stored.clone());
-        let Some(stored) = stored else { return };
+        let read = self.data.borrow().as_ref().map(|data| {
+            (
+                data.loaded.stored.clone(),
+                data.loaded.commit_settings.clone(),
+            )
+        });
+        let Some((stored, settings)) = read else {
+            return;
+        };
+        let used = settings.clone();
         let handle = self.ctx.run(
             move |services| async move {
                 let statuses = services.status.observe(&checkouts).await;
-                let commits = services.overview.recent_commits(&stored, &statuses).await;
+                let commits = services
+                    .overview
+                    .recent_commits(&stored, &statuses, &settings)
+                    .await;
                 (statuses, commits)
             },
             move |(statuses, commits)| {
                 if this.generation.get() != generation {
                     return;
                 }
+                // The choice may have changed while the checkouts were read.
+                let outdated = {
+                    let mut data = this.data.borrow_mut();
+                    data.as_mut().is_some_and(|data| {
+                        data.live = Live::Done(statuses);
+                        data.commits = Commits::Done(commits);
+                        data.loaded.commit_settings != used
+                    })
+                };
+                this.render();
+                if outdated {
+                    this.reread_commits();
+                }
+            },
+        );
+        *self.running.borrow_mut() = Some(handle);
+    }
+
+    /// What the "Show…" menu opens with; `None` until the page has loaded.
+    fn menu_input(&self) -> Option<MenuInput> {
+        let data = self.data.borrow();
+        let data = data.as_ref()?;
+        Some(MenuInput {
+            settings: data.loaded.commit_settings.clone(),
+            choices: menu_rules::source_choices(&data.loaded.stored),
+        })
+    }
+
+    /// The menu closed with a different choice: use it now, remember it, and
+    /// read the commits again. The checkouts are not read again.
+    fn commit_settings_chosen(self: &Rc<Self>, settings: RecentCommitSettings) {
+        if let Some(data) = self.data.borrow_mut().as_mut() {
+            data.loaded.commit_settings = settings.clone();
+        }
+        self.commit_note.borrow_mut().take();
+        let this = Rc::clone(self);
+        self.ctx.call(
+            move |services| services.preferences.set_recent_commit_settings(&settings),
+            move |result| {
+                if let Err(error) = result {
+                    *this.commit_note.borrow_mut() = Some(format!(
+                        "This choice could not be remembered: {}",
+                        user_message(&error)
+                    ));
+                    this.render_if_loaded();
+                }
+            },
+        );
+        self.reread_commits();
+    }
+
+    /// Reads recent commits again from the checkouts already read. While
+    /// those are still being read, the running read notices the new choice
+    /// when it ends and calls this then.
+    fn reread_commits(self: &Rc<Self>) {
+        let generation = self.generation.get();
+        let job = {
+            let mut data = self.data.borrow_mut();
+            let Some(data) = data.as_mut() else { return };
+            let Live::Done(statuses) = &data.live else {
+                return;
+            };
+            let job = (
+                data.loaded.stored.clone(),
+                statuses.clone(),
+                data.loaded.commit_settings.clone(),
+            );
+            data.commits = Commits::Waiting;
+            job
+        };
+        // A reading started by an earlier choice is obsolete.
+        if let Some(task) = self.running.borrow_mut().take() {
+            task.abort();
+        }
+        self.render();
+        let this = Rc::clone(self);
+        let handle = self.ctx.run(
+            move |services| async move {
+                let (stored, statuses, settings) = job;
+                services
+                    .overview
+                    .recent_commits(&stored, &statuses, &settings)
+                    .await
+            },
+            move |commits| {
+                if this.generation.get() != generation {
+                    return;
+                }
                 if let Some(data) = this.data.borrow_mut().as_mut() {
-                    data.live = Live::Done(statuses);
                     data.commits = Commits::Done(commits);
                 }
                 this.render();
@@ -492,14 +619,21 @@ impl Inner {
     }
 
     fn commits_section(&self, data: &Data, time: &dyn Fn(Timestamp) -> String) -> Card {
-        let card = section("Recent commits", "Live · read from local checkouts");
+        let choices = menu_rules::source_choices(&data.loaded.stored);
+        let settings = &data.loaded.commit_settings;
+        let card = section("Recent commits", &menu_rules::caption(settings, &choices));
+        // The button outlives the page's cards: take it from the old header.
+        if self.commit_menu.parent().is_some() {
+            self.commit_menu.unparent();
+        }
+        card.add_action(&self.commit_menu);
         let Commits::Done(result) = &data.commits else {
             card.append(&note("Waiting for the repositories to be read…"));
             return card;
         };
-        let rows = overview::commit_rows(&data.loaded.stored, &result.commits, time);
+        let rows = overview::commit_rows(&data.loaded.stored, &result.commits, time, true);
         if rows.is_empty() {
-            card.append(&note("No commits found in the local repositories."));
+            card.append(&note(menu_rules::empty_text(settings, &choices)));
         }
         let open = self.open_checkout.borrow().clone();
         let mut first = true;
@@ -508,7 +642,7 @@ impl Inner {
                 card.append(&rule());
             }
             first = false;
-            let content = item_content(&row.subject, &row.detail);
+            let content = commit_content(&row);
             let id = row.checkout;
             let action = open
                 .clone()
@@ -517,6 +651,9 @@ impl Inner {
         }
         if let Some(text) = overview::commits_note(result) {
             card.append(&note(&text));
+        }
+        if let Some(text) = self.commit_note.borrow().as_deref() {
+            card.append(&note(text));
         }
         card
     }
@@ -697,6 +834,31 @@ pub(super) fn left(text: &str, classes: &[&str]) -> gtk::Label {
 /// A line of explanation or an empty state inside a card.
 pub(super) fn note(text: &str) -> gtk::Widget {
     left(text, &["dl-meta", "dl-card-note"]).upcast()
+}
+
+/// A commit: its subject, then a chip with the repository it was found in
+/// and the rest in small type.
+pub(super) fn commit_content(row: &overview::CommitRow) -> gtk::Box {
+    let content = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(4)
+        .margin_top(6)
+        .margin_bottom(6)
+        .margin_start(8)
+        .margin_end(8)
+        .build();
+    content.append(&left(&row.subject, &["dl-row-title"]));
+    let line = gtk::Box::builder().spacing(8).build();
+    let place = chip(&row.place, "sev-notice");
+    place.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
+    place.set_max_width_chars(28);
+    place.set_tooltip_text(Some(&row.place));
+    line.append(&place);
+    let detail = left(&row.detail, &["dl-meta"]);
+    detail.set_hexpand(true);
+    line.append(&detail);
+    content.append(&line);
+    content
 }
 
 pub(super) fn item_content(title: &str, detail: &str) -> gtk::Box {

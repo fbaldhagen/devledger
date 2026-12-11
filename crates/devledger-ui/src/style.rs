@@ -575,12 +575,20 @@ mod tests {
                 include_str!("views/repositories.rs"),
             ),
             ("views/overview.rs", include_str!("views/overview.rs")),
+            ("views/commit_menu.rs", include_str!("views/commit_menu.rs")),
         ];
         let with: Vec<&str> = sources
             .iter()
             .filter(|(_, text)| text.contains("CheckButton"))
             .map(|(name, _)| *name)
             .collect();
-        assert_eq!(with, ["views/next_actions.rs", "views/settings.rs"]);
+        assert_eq!(
+            with,
+            [
+                "views/next_actions.rs",
+                "views/settings.rs",
+                "views/commit_menu.rs"
+            ]
+        );
     }
 }

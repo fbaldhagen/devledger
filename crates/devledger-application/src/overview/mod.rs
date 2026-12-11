@@ -8,11 +8,16 @@
 
 mod attention;
 mod service;
+mod settings;
 
 pub use attention::{Concern, Severity, concerns};
 pub use service::{
-    COMMITS_PER_CHECKOUT, MAX_COMMIT_SOURCES, MAX_LIST, MAX_RECENT_COMMITS, OverviewService,
-    RECENT_LIST, RecentCommit, RecentCommits, StoredOverview,
+    MAX_COMMIT_SOURCES, MAX_LIST, OverviewService, RECENT_LIST, RecentCommit, RecentCommits,
+    StoredOverview,
+};
+pub use settings::{
+    COMMITS_PER_CHECKOUT_CHOICES, CommitSources, DEFAULT_COMMITS_PER_CHECKOUT,
+    DEFAULT_RECENT_COMMITS, RECENT_COMMITS_CHOICES, RecentCommitSettings,
 };
 
 #[cfg(test)]
