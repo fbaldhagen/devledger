@@ -147,6 +147,10 @@ frame.dl-card { padding: 0; }
 .dl-source-live .dl-card-header { box-shadow: inset 4px 0 0 @dl_ok; }
 .dl-source-stored .dl-card-header { box-shadow: inset 4px 0 0 @dl_accent; }
 .dl-source-cached .dl-card-header { box-shadow: inset 4px 0 0 @dl_warn; }
+.dl-source-problem .dl-card-header {
+    box-shadow: inset 4px 0 0 @dl_bad;
+    background: alpha(@dl_bad, 0.10);
+}
 .dl-card-body > button.flat,
 .dl-card-body > button.dl-row {
     border-radius: 6px;
