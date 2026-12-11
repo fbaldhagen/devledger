@@ -13,6 +13,10 @@ pub const BAD: (u8, u8, u8) = (0xe0, 0x1b, 0x24);
 /// How far chip text is pulled from its hue towards the theme's text colour.
 pub const CHIP_TEXT_MIX: f64 = 0.65;
 
+/// Opacity of the theme's text colour used for the outline of an empty tick
+/// box. Strong enough to stand out from every surface (see the contrast test).
+pub const CHECK_EDGE_ALPHA: f64 = 0.7;
+
 fn hex((r, g, b): (u8, u8, u8)) -> String {
     format!("#{r:02x}{g:02x}{b:02x}")
 }
@@ -32,6 +36,7 @@ pub fn css() -> String {
 fn palette() -> String {
     let (ok, warn, bad) = (hex(OK), hex(WARN), hex(BAD));
     let mix = CHIP_TEXT_MIX;
+    let edge = CHECK_EDGE_ALPHA;
     format!(
         r"
 @define-color dl_ok {ok};
@@ -44,6 +49,7 @@ fn palette() -> String {
 @define-color dl_warn_text mix(@dl_warn, @theme_fg_color, {mix});
 @define-color dl_bad_text mix(@dl_bad, @theme_fg_color, {mix});
 @define-color dl_accent_text mix(@dl_accent, @theme_fg_color, {mix});
+@define-color dl_check_edge alpha(@theme_fg_color, {edge});
 "
     )
 }
@@ -244,6 +250,28 @@ scrolledwindow.dl-paper { padding: 6px; }
     border-bottom: 1px solid @dl_line_soft;
 }
 
+/* ---- tick boxes: an outlined box, filled with the text colour when ticked ----
+   Built from the theme's text and surface colours only, so the box and its
+   tick read on any theme (the accent is too pale on some, e.g. green on white). */
+checkbutton check {
+    min-width: 16px;
+    min-height: 16px;
+    border: 2px solid @dl_check_edge;
+    border-radius: 5px;
+    background-color: @theme_base_color;
+    background-image: none;
+    box-shadow: none;
+    color: @theme_base_color;
+}
+checkbutton:hover check { border-color: @theme_fg_color; }
+checkbutton check:checked,
+checkbutton check:indeterminate {
+    background-color: @theme_fg_color;
+    border-color: @theme_fg_color;
+    color: @theme_base_color;
+}
+checkbutton:disabled check { opacity: 0.45; }
+
 /* ---- board ---- */
 .kanban-column {
     background: shade(@theme_bg_color, 0.95);
@@ -288,7 +316,7 @@ pub fn install() {
 
 #[cfg(test)]
 mod tests {
-    use super::{BAD, CHIP_TEXT_MIX, OK, WARN, css};
+    use super::{BAD, CHECK_EDGE_ALPHA, CHIP_TEXT_MIX, OK, WARN, css};
     use crate::theme::Rgb;
 
     /// Only classes that the board code actually adds may be styled, and
@@ -421,5 +449,134 @@ mod tests {
                 assert!(ratio >= 4.5, "{name} chip on {theme}: contrast {ratio:.2}");
             }
         }
+    }
+
+    // ---- tick boxes ----
+
+    /// Text colour, raised surface and canvas of a few themes: Adwaita light
+    /// and dark, and rough stand-ins for Mint-Y (light) and Mint-Y-Dark, whose
+    /// exact values were not measured; the rules only need the text/surface pair.
+    const THEMES: [(&str, Rgb, Rgb, Rgb); 4] = [
+        (
+            "Adwaita",
+            Rgb(0.180, 0.204, 0.212),
+            Rgb(1.0, 1.0, 1.0),
+            Rgb(0.965, 0.961, 0.957),
+        ),
+        (
+            "Adwaita dark",
+            Rgb(1.0, 1.0, 1.0),
+            Rgb(0.141, 0.141, 0.141),
+            Rgb(0.208, 0.208, 0.208),
+        ),
+        (
+            "Mint-Y-like",
+            Rgb(0.24, 0.24, 0.24),
+            Rgb(1.0, 1.0, 1.0),
+            Rgb(0.91, 0.91, 0.91),
+        ),
+        (
+            "Mint-Y-Dark-like",
+            Rgb(0.85, 0.85, 0.85),
+            Rgb(0.25, 0.25, 0.25),
+            Rgb(0.21, 0.21, 0.21),
+        ),
+    ];
+
+    /// The outline of an empty box must be at least 3:1 against every surface
+    /// it can sit on (WCAG 1.4.11): the raised surface of a card, the canvas
+    /// and the slightly darker sidebar/band tints.
+    #[test]
+    fn an_empty_tick_box_outline_stands_out_from_every_surface() {
+        for (name, fg, base, canvas) in THEMES {
+            let darker = |c: Rgb, k: f64| Rgb(c.0 * k, c.1 * k, c.2 * k);
+            for (surface_name, surface) in [
+                ("raised", base),
+                ("canvas", canvas),
+                ("band", darker(canvas, 0.97)),
+                ("sidebar", darker(canvas, 0.94)),
+            ] {
+                // The box is filled with the raised colour, the outline sits on the surface.
+                let edge = over(fg, CHECK_EDGE_ALPHA, surface);
+                let outline_vs_surface = contrast(edge, surface);
+                assert!(
+                    outline_vs_surface >= 3.0,
+                    "{name} on {surface_name}: outline contrast {outline_vs_surface:.2}"
+                );
+                let outline_vs_inside = contrast(edge, base);
+                assert!(
+                    outline_vs_inside >= 3.0,
+                    "{name} on {surface_name}: outline against the box {outline_vs_inside:.2}"
+                );
+            }
+        }
+    }
+
+    /// A ticked box is the text colour with the tick in the surface colour, so
+    /// the tick reads like text and the state is unmistakable at a glance.
+    #[test]
+    fn a_ticked_box_differs_clearly_from_an_empty_one() {
+        for (name, fg, base, _) in THEMES {
+            let tick_on_fill = contrast(base, fg);
+            assert!(
+                tick_on_fill >= 4.5,
+                "{name}: tick on fill {tick_on_fill:.2}"
+            );
+            let fill_vs_empty = contrast(fg, base);
+            assert!(
+                fill_vs_empty >= 4.5,
+                "{name}: ticked vs empty {fill_vs_empty:.2}"
+            );
+        }
+    }
+
+    /// The rules exist for the ticked, empty, hover and disabled states, hide
+    /// the theme's gradient, and read the edge colour the palette defines.
+    #[test]
+    fn the_stylesheet_styles_every_state_of_a_tick_box() {
+        let css = css();
+        for needle in [
+            "checkbutton check {",
+            "checkbutton check:checked",
+            "checkbutton check:indeterminate",
+            "checkbutton:hover check",
+            "checkbutton:disabled check",
+            "background-image: none;",
+            "border: 2px solid @dl_check_edge;",
+        ] {
+            assert!(css.contains(needle), "missing: {needle}");
+        }
+        assert!(css.contains(&format!(
+            "@define-color dl_check_edge alpha(@theme_fg_color, {CHECK_EDGE_ALPHA});"
+        )));
+    }
+
+    /// Every tick box is a plain `CheckButton`, which the rules above style
+    /// globally. A custom one drawn another way would escape them, so the
+    /// views that exist today are listed: a new one must be added here on purpose.
+    #[test]
+    fn the_views_that_use_a_tick_box_are_the_known_ones() {
+        let sources = [
+            (
+                "views/next_actions.rs",
+                include_str!("views/next_actions.rs"),
+            ),
+            ("views/settings.rs", include_str!("views/settings.rs")),
+            ("views/board.rs", include_str!("views/board.rs")),
+            ("views/journal.rs", include_str!("views/journal.rs")),
+            ("views/decisions.rs", include_str!("views/decisions.rs")),
+            ("views/projects.rs", include_str!("views/projects.rs")),
+            (
+                "views/repositories.rs",
+                include_str!("views/repositories.rs"),
+            ),
+            ("views/overview.rs", include_str!("views/overview.rs")),
+        ];
+        let with: Vec<&str> = sources
+            .iter()
+            .filter(|(_, text)| text.contains("CheckButton"))
+            .map(|(name, _)| *name)
+            .collect();
+        assert_eq!(with, ["views/next_actions.rs", "views/settings.rs"]);
     }
 }
