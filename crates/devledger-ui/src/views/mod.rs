@@ -2,6 +2,7 @@
 
 mod backup_section;
 mod board;
+mod commit_menu;
 mod decisions;
 mod github_section;
 mod journal;

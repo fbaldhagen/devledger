@@ -79,7 +79,7 @@ pub fn checkout_label(
         .unwrap_or_else(|| checkout.path.display().to_string())
 }
 
-fn repository_names(stored: &StoredOverview) -> HashMap<RepositoryId, String> {
+pub(crate) fn repository_names(stored: &StoredOverview) -> HashMap<RepositoryId, String> {
     stored
         .repositories
         .iter()
@@ -109,12 +109,7 @@ pub fn attention_rows(stored: &StoredOverview, statuses: &[CheckoutStatus]) -> V
             let checkout = checkouts.get(&status.checkout_id)?;
             let found = concerns(&status.observation);
             let severity = found.first()?.severity();
-            let in_projects: BTreeSet<&str> = stored
-                .links
-                .iter()
-                .filter(|link| Some(link.repository_id) == checkout.repository_id)
-                .filter_map(|link| projects.get(&link.project_id).copied())
-                .collect();
+            let in_projects = projects_of(stored, &projects, checkout);
             let context: Vec<String> = branch_text(&status.observation)
                 .into_iter()
                 .chain(
@@ -145,6 +140,20 @@ pub fn attention_rows(stored: &StoredOverview, statuses: &[CheckoutStatus]) -> V
             .then_with(|| a.checkout.to_string().cmp(&b.checkout.to_string()))
     });
     rows
+}
+
+/// The names of the active projects a checkout's repository belongs to.
+fn projects_of<'a>(
+    stored: &StoredOverview,
+    projects: &HashMap<devledger_domain::projects::ProjectId, &'a str>,
+    checkout: &LocalCheckout,
+) -> BTreeSet<&'a str> {
+    stored
+        .links
+        .iter()
+        .filter(|link| Some(link.repository_id) == checkout.repository_id)
+        .filter_map(|link| projects.get(&link.project_id).copied())
+        .collect()
 }
 
 fn branch_text(observation: &CheckoutObservation) -> Option<String> {
@@ -470,35 +479,52 @@ pub fn recent_decision_rows(
 pub struct CommitRow {
     pub checkout: LocalCheckoutId,
     pub subject: String,
+    /// The repository (or checkout) it was found in: shown as a chip.
+    pub place: String,
+    /// Author, short hash and time, preceded by the projects the repository
+    /// belongs to when the page asked for them.
     pub detail: String,
 }
 
+/// The rows for `commits`. `with_projects` adds the names of the active
+/// projects each repository belongs to; a project's own page leaves them
+/// out, since they would all say the same.
 #[must_use]
 pub fn commit_rows(
     stored: &StoredOverview,
     commits: &[RecentCommit],
     time: Clock<'_>,
+    with_projects: bool,
 ) -> Vec<CommitRow> {
     let checkouts: HashMap<LocalCheckoutId, &LocalCheckout> =
         stored.checkouts.iter().map(|c| (c.id, c)).collect();
     let names = repository_names(stored);
+    let projects = project_names(stored);
     commits
         .iter()
         .map(|found| {
-            let place = checkouts.get(&found.checkout).map_or_else(
+            let checkout = checkouts.get(&found.checkout);
+            let place = checkout.map_or_else(
                 || "unknown checkout".to_owned(),
                 |c| checkout_label(c, &names),
             );
+            let in_projects = checkout
+                .filter(|_| with_projects)
+                .map(|c| projects_of(stored, &projects, c))
+                .unwrap_or_default();
             let commit = &found.commit;
+            let mut parts = Vec::new();
+            if !in_projects.is_empty() {
+                parts.push(in_projects.into_iter().collect::<Vec<_>>().join(", "));
+            }
+            parts.push(commit.author_name.clone());
+            parts.push(commit.id.short().to_owned());
+            parts.push(time(commit.committed_at));
             CommitRow {
                 checkout: found.checkout,
                 subject: commit.subject.clone(),
-                detail: format!(
-                    "{place} · {} · {} · {}",
-                    commit.author_name,
-                    commit.id.short(),
-                    time(commit.committed_at)
-                ),
+                place,
+                detail: parts.join(" · "),
             }
         })
         .collect()
@@ -513,6 +539,15 @@ pub fn commits_note(result: &RecentCommits) -> Option<String> {
             "{} left out to keep this page quick",
             count(
                 u32::try_from(result.skipped).unwrap_or(u32::MAX),
+                "checkout"
+            )
+        ));
+    }
+    if result.excluded > 0 {
+        parts.push(format!(
+            "{} not shown by your choice",
+            count(
+                u32::try_from(result.excluded).unwrap_or(u32::MAX),
                 "checkout"
             )
         ));
@@ -581,6 +616,27 @@ pub fn project_commits_label(checkouts: usize) -> &'static str {
     } else {
         "Live · read from this project's local checkouts"
     }
+}
+
+/// The caption over a project's recent commits, with the numbers the
+/// Overview's "Show…" menu chose (the project page has no menu of its own).
+#[must_use]
+pub fn project_commits_caption(
+    checkouts: usize,
+    settings: &devledger_application::overview::RecentCommitSettings,
+) -> String {
+    let label = project_commits_label(checkouts);
+    if checkouts == 0 {
+        return label.to_owned();
+    }
+    format!(
+        "{label} · newest {}, up to {} from each repository",
+        count(
+            u32::try_from(settings.total()).unwrap_or(u32::MAX),
+            "commit"
+        ),
+        settings.per_checkout()
+    )
 }
 
 /// Where a project stands in one line: its open next actions and open
@@ -947,6 +1003,16 @@ mod tests {
         let statuses = [reading(&c, snapshot())];
         assert_eq!(project_live_label(0, &[], &time), "Live · nothing to read");
         assert_eq!(project_commits_label(0), "Live · nothing to read");
+        let settings = devledger_application::overview::RecentCommitSettings::default();
+        assert_eq!(
+            project_commits_caption(0, &settings),
+            "Live · nothing to read"
+        );
+        assert_eq!(
+            project_commits_caption(2, &settings),
+            "Live · read from this project's local checkouts · newest 12 commits, \
+             up to 3 from each repository"
+        );
         assert_eq!(project_live_label(1, &statuses, &time), "Live · read T50");
         assert!(project_commits_label(1).contains("checkouts"));
     }
@@ -1458,11 +1524,64 @@ mod tests {
             ..found.clone()
         };
 
-        let rows = commit_rows(&s, &[found, orphan], &time);
+        let rows = commit_rows(&s, &[found, orphan], &time, true);
 
         assert_eq!(rows[0].subject, "Fix it");
-        assert_eq!(rows[0].detail, "moon · Ada · 0000000 · T6");
-        assert!(rows[1].detail.starts_with("unknown checkout"));
+        assert_eq!(rows[0].place, "moon");
+        assert_eq!(rows[0].detail, "Ada · 0000000 · T6");
+        assert_eq!(rows[1].place, "unknown checkout");
+    }
+
+    fn found_in(checkout: &LocalCheckout) -> RecentCommit {
+        RecentCommit {
+            checkout: checkout.id,
+            commit: CommitSummary {
+                id: commit_id(0x0abc_def1),
+                parents: vec![],
+                author_name: "Ada".into(),
+                authored_at: at(5),
+                committed_at: at(6),
+                subject: "Fix it".into(),
+            },
+        }
+    }
+
+    #[test]
+    fn a_commit_row_names_the_projects_of_its_repository_only_when_asked() {
+        let repository = Repository::new_local(RepositoryName::new("moon").unwrap(), "", at(1));
+        let mut c = checkout("/m");
+        c.repository_id = Some(repository.id);
+        let (zeta, alpha) = (
+            Project::new(ProjectName::new("Zeta").unwrap(), "", at(1)),
+            Project::new(ProjectName::new("Alpha").unwrap(), "", at(1)),
+        );
+        let mut s = stored();
+        let link = |project: &Project, position| ProjectRepositoryLink {
+            project_id: project.id,
+            repository_id: repository.id,
+            role: None,
+            position,
+        };
+        s.links = vec![link(&zeta, 0), link(&alpha, 1)];
+        s.projects = vec![zeta, alpha];
+        s.repositories = vec![repository];
+        s.checkouts = vec![c.clone()];
+
+        let global = commit_rows(&s, &[found_in(&c)], &time, true);
+        assert_eq!(global[0].detail, "Alpha, Zeta · Ada · 0000000 · T6");
+        let in_a_project = commit_rows(&s, &[found_in(&c)], &time, false);
+        assert_eq!(in_a_project[0].detail, "Ada · 0000000 · T6");
+        assert_eq!(in_a_project[0].place, "moon", "the chip stays either way");
+    }
+
+    #[test]
+    fn a_repository_in_no_project_adds_nothing_to_its_commit_row() {
+        let c = checkout("/lonely");
+        let mut s = stored();
+        s.checkouts = vec![c.clone()];
+        let rows = commit_rows(&s, &[found_in(&c)], &time, true);
+        assert_eq!(rows[0].detail, "Ada · 0000000 · T6");
+        assert_eq!(rows[0].place, "lonely");
     }
 
     #[test]
@@ -1486,6 +1605,30 @@ mod tests {
             commits_note(&both).unwrap(),
             "Recent commits: 1 checkout left out to keep this page quick; \
              history of 2 checkouts could not be read."
+        );
+    }
+
+    #[test]
+    fn the_commit_note_says_what_the_persons_own_choice_left_out() {
+        let chosen = RecentCommits {
+            excluded: 1,
+            ..RecentCommits::default()
+        };
+        assert_eq!(
+            commits_note(&chosen).unwrap(),
+            "Recent commits: 1 checkout not shown by your choice."
+        );
+        let all = RecentCommits {
+            excluded: 4,
+            skipped: 2,
+            failed: 1,
+            ..RecentCommits::default()
+        };
+        assert_eq!(
+            commits_note(&all).unwrap(),
+            "Recent commits: 2 checkouts left out to keep this page quick; \
+             4 checkouts not shown by your choice; \
+             history of 1 checkout could not be read."
         );
     }
 

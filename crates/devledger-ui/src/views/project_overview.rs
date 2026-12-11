@@ -11,7 +11,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use devledger_application::ApplicationResult;
-use devledger_application::overview::StoredOverview;
+use devledger_application::overview::{RecentCommitSettings, StoredOverview};
 use devledger_domain::common::Timestamp;
 use devledger_domain::projects::ProjectId;
 use devledger_domain::repositories::LocalCheckout;
@@ -19,7 +19,7 @@ use gtk4 as gtk;
 use gtk4::prelude::*;
 
 use super::overview::{
-    Commits, Live, Navigate, OpenCheckout, attention_row_widget, clear, clickable, item_content,
+    Commits, Live, Navigate, OpenCheckout, attention_row_widget, clear, clickable, commit_content,
     items_section, left, note, plain, rule, section,
 };
 use crate::bridge::TaskHandle;
@@ -34,6 +34,8 @@ use crate::overview::{
 /// What has arrived so far for the project on show.
 struct Data {
     stored: StoredOverview,
+    /// The Overview's counts; a project always reads all of its checkouts.
+    commit_settings: RecentCommitSettings,
     live: Live,
     commits: Commits,
 }
@@ -126,15 +128,21 @@ impl Inner {
 
         let this = Rc::clone(self);
         self.ctx.call(
-            move |services| -> ApplicationResult<StoredOverview> {
-                services.overview.stored_for_project(project)
+            move |services| -> ApplicationResult<(StoredOverview, RecentCommitSettings)> {
+                let stored = services.overview.stored_for_project(project)?;
+                let settings = services
+                    .preferences
+                    .recent_commit_settings()
+                    .unwrap_or_default()
+                    .with_all_sources();
+                Ok((stored, settings))
             },
             move |result| {
                 if this.generation.get() != generation {
                     return;
                 }
                 match result {
-                    Ok(stored) => this.stored_arrived(stored, generation),
+                    Ok((stored, settings)) => this.stored_arrived(stored, settings, generation),
                     Err(error) => {
                         *this.data.borrow_mut() = None;
                         clear(&this.root);
@@ -145,9 +153,15 @@ impl Inner {
         );
     }
 
-    fn stored_arrived(self: &Rc<Self>, stored: StoredOverview, generation: u64) {
+    fn stored_arrived(
+        self: &Rc<Self>,
+        stored: StoredOverview,
+        commit_settings: RecentCommitSettings,
+        generation: u64,
+    ) {
         let checkouts = stored.checkouts.clone();
         *self.data.borrow_mut() = Some(Data {
+            commit_settings,
             live: if checkouts.is_empty() {
                 Live::Done(Vec::new())
             } else {
@@ -168,14 +182,22 @@ impl Inner {
 
     /// One Git reading per checkout of the project, then its recent commits.
     fn read_live(self: &Rc<Self>, checkouts: Vec<LocalCheckout>, generation: u64) {
-        let Some(stored) = self.data.borrow().as_ref().map(|d| d.stored.clone()) else {
+        let Some((stored, settings)) = self
+            .data
+            .borrow()
+            .as_ref()
+            .map(|d| (d.stored.clone(), d.commit_settings.clone()))
+        else {
             return;
         };
         let this = Rc::clone(self);
         let handle = self.ctx.run(
             move |services| async move {
                 let statuses = services.status.observe(&checkouts).await;
-                let commits = services.overview.recent_commits(&stored, &statuses).await;
+                let commits = services
+                    .overview
+                    .recent_commits(&stored, &statuses, &settings)
+                    .await;
                 (statuses, commits)
             },
             move |(statuses, commits)| {
@@ -288,13 +310,13 @@ impl Inner {
     fn commits_section(&self, data: &Data, time: &dyn Fn(Timestamp) -> String) -> Card {
         let card = section(
             "Recent commits",
-            overview::project_commits_label(data.stored.checkouts.len()),
+            &overview::project_commits_caption(data.stored.checkouts.len(), &data.commit_settings),
         );
         let Commits::Done(result) = &data.commits else {
             card.append(&note("Waiting for the repositories to be read…"));
             return card;
         };
-        let rows = overview::commit_rows(&data.stored, &result.commits, time);
+        let rows = overview::commit_rows(&data.stored, &result.commits, time, false);
         if rows.is_empty() {
             card.append(&note(project_empty_text(ProjectSection::Commits)));
         }
@@ -303,7 +325,7 @@ impl Inner {
             if index > 0 {
                 card.append(&rule());
             }
-            let content = item_content(&row.subject, &row.detail);
+            let content = commit_content(&row);
             let id = row.checkout;
             let action = open
                 .clone()

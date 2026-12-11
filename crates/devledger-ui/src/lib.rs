@@ -18,6 +18,7 @@ mod app;
 mod backup;
 mod board;
 pub mod bridge;
+mod commit_menu;
 mod components;
 mod context;
 mod decisions;
