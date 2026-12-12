@@ -23,11 +23,10 @@ use gtk4::{gio, glib};
 use super::{clear_list, heading, parent_window};
 use crate::actions::{self, Names, RepositoryChoices, RepositoryEdit};
 use crate::board::decision_label;
-use crate::components::{FieldSpec, FormSpec, present_form};
+use crate::components::{DetailReader, FieldSpec, FormSpec, ReaderLabels, present_form};
 use crate::context::UiContext;
 use crate::errors::user_message;
 use crate::format;
-use crate::markdown_view::MarkdownView;
 
 /// What the panel is showing actions for.
 #[derive(Debug, Clone)]
@@ -63,123 +62,29 @@ struct Inner {
     generation: Cell<u64>,
 }
 
-/// The widgets of the reader page.
+/// The reader page: the shared reader plus the button that flips an
+/// action's state.
 struct Reader {
-    page: gtk::Box,
-    back: gtk::Button,
+    detail: DetailReader,
     toggle: gtk::Button,
-    edit: gtk::Button,
-    delete: gtk::Button,
-    title: gtk::Label,
-    meta: gtk::Label,
-    links: gtk::Box,
-    body: MarkdownView,
-    body_frame: gtk::Box,
-    hint: gtk::Label,
 }
 
 impl Reader {
     fn new(ctx: &UiContext) -> Self {
-        // A button with an icon and a label needs its own content box: setting
-        // both on the button shows only the icon.
-        let back_content = gtk::Box::builder().spacing(6).build();
-        back_content.append(&gtk::Image::from_icon_name("go-previous-symbolic"));
-        back_content.append(&gtk::Label::new(Some("All actions")));
-        let back = gtk::Button::builder()
-            .child(&back_content)
-            .tooltip_text("Back to the list")
-            .css_classes(["flat"])
-            .build();
-        back.update_property(&[gtk::accessible::Property::Label("Back to all next actions")]);
+        let detail = DetailReader::new(
+            ctx,
+            &ReaderLabels {
+                back: "All actions",
+                back_tooltip: "Back to the list",
+                back_accessible: "Back to all next actions",
+                edit_tooltip: "Edit this action",
+                delete_tooltip: "Delete this action",
+                delete_accessible: "Delete this next action",
+            },
+        );
         let toggle = gtk::Button::with_label("Mark as Done");
-        let edit = gtk::Button::builder()
-            .label("Edit…")
-            .tooltip_text("Edit this action")
-            .build();
-        let delete = gtk::Button::builder()
-            .icon_name("user-trash-symbolic")
-            .tooltip_text("Delete this action")
-            .build();
-        delete.update_property(&[gtk::accessible::Property::Label("Delete this next action")]);
-
-        let bar = gtk::Box::builder()
-            .spacing(8)
-            .css_classes(["dl-card-header"])
-            .build();
-        bar.append(&back);
-        bar.append(&gtk::Box::builder().hexpand(true).build());
-        bar.append(&toggle);
-        bar.append(&edit);
-        bar.append(&delete);
-
-        // Not selectable: a selectable label takes the initial focus.
-        let title = gtk::Label::builder()
-            .xalign(0.0)
-            .wrap(true)
-            .selectable(false)
-            .css_classes(["dl-detail-title"])
-            .build();
-        let meta = gtk::Label::builder()
-            .xalign(0.0)
-            .wrap(true)
-            .selectable(false)
-            .css_classes(["dl-meta"])
-            .build();
-        // One link per line: up to four, each left-aligned. (A wrapping
-        // FlowBox mis-measured a short row of buttons.)
-        let links = gtk::Box::builder()
-            .orientation(gtk::Orientation::Vertical)
-            .halign(gtk::Align::Start)
-            .build();
-
-        let banner = ctx.banner().clone();
-        let body = MarkdownView::new(Rc::new(move |url| {
-            banner.show_error(&format!(
-                "Couldn’t open a web browser. The address is {url}."
-            ));
-        }));
-        let body_frame = gtk::Box::builder()
-            .orientation(gtk::Orientation::Vertical)
-            .css_classes(["dl-paper"])
-            .build();
-        body_frame.append(body.widget());
-        let hint = gtk::Label::builder()
-            .xalign(0.0)
-            .wrap(true)
-            .css_classes(["dl-meta", "dl-card-note"])
-            .build();
-
-        let page = gtk::Box::builder()
-            .orientation(gtk::Orientation::Vertical)
-            .spacing(6)
-            .build();
-        page.append(&bar);
-        let content = gtk::Box::builder()
-            .orientation(gtk::Orientation::Vertical)
-            .spacing(6)
-            .margin_start(8)
-            .margin_end(8)
-            .margin_bottom(8)
-            .build();
-        content.append(&title);
-        content.append(&meta);
-        content.append(&links);
-        content.append(&body_frame);
-        content.append(&hint);
-        page.append(&content);
-        Self {
-            page,
-            back,
-            toggle,
-            edit,
-            delete,
-            title,
-            meta,
-            links,
-            body,
-            body_frame,
-            hint,
-        }
+        detail.add_action(&toggle);
+        Self { detail, toggle }
     }
 }
 
@@ -229,7 +134,7 @@ impl NextActionsPanel {
             .vhomogeneous(false)
             .build();
         pages.add_named(&list_page, Some("list"));
-        pages.add_named(&reader.page, Some("reader"));
+        pages.add_named(&reader.detail.page, Some("reader"));
 
         let root = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
@@ -302,7 +207,7 @@ impl Inner {
                 }
             }
         });
-        this.reader.back.connect_clicked({
+        this.reader.detail.back.connect_clicked({
             let this = Rc::clone(this);
             move |_| this.close_reader()
         });
@@ -319,7 +224,7 @@ impl Inner {
                 this.set_status(action.id, status);
             }
         });
-        this.reader.edit.connect_clicked({
+        this.reader.detail.edit.connect_clicked({
             let this = Rc::clone(this);
             move |_| {
                 if let Some(id) = this.open.get() {
@@ -327,7 +232,7 @@ impl Inner {
                 }
             }
         });
-        this.reader.delete.connect_clicked({
+        this.reader.detail.delete.connect_clicked({
             let this = Rc::clone(this);
             move |_| {
                 if let Some(id) = this.open.get() {
@@ -345,7 +250,7 @@ impl Inner {
         self.open.set(Some(id));
         self.render_reader(&action);
         self.pages.set_visible_child_name("reader");
-        self.reader.back.grab_focus();
+        self.reader.detail.back.grab_focus();
     }
 
     /// Back to the list.
@@ -357,44 +262,19 @@ impl Inner {
     fn render_reader(self: &Rc<Self>, action: &NextAction) {
         let reader = &self.reader;
         let done = action.status() == ActionStatus::Done;
-        reader.title.set_text(action.title.as_str());
-        if done {
-            reader.title.add_css_class("dim-label");
-        } else {
-            reader.title.remove_css_class("dim-label");
-        }
+        reader.detail.set_title(action.title.as_str(), done);
         reader
-            .meta
-            .set_text(&actions::reader_lines(action, &format::timestamp).join(" · "));
+            .detail
+            .set_meta(&actions::reader_lines(action, &format::timestamp).join(" · "));
         reader
             .toggle
             .set_label(actions::toggle_label(action.status()));
-
-        while let Some(child) = reader.links.first_child() {
-            reader.links.remove(&child);
-        }
-        for link in actions::action_links(action, &self.names.borrow()) {
-            let button = gtk::Button::builder()
-                .label(&link.label)
-                .tooltip_text("Open")
-                .halign(gtk::Align::Start)
-                .css_classes(["flat"])
-                .build();
-            let (ctx, target) = (self.ctx.clone(), link.target);
-            button.connect_clicked(move |_| ctx.navigate(target));
-            reader.links.append(&button);
-        }
-        reader
-            .links
-            .set_visible(reader.links.first_child().is_some());
-
+        reader.detail.set_links(
+            &self.ctx,
+            &actions::action_links(action, &self.names.borrow()),
+        );
         let (text, is_markdown) = actions::description_or_hint(&action.description);
-        if is_markdown {
-            reader.body.set_markdown(text);
-        }
-        reader.body_frame.set_visible(is_markdown);
-        reader.hint.set_text(text);
-        reader.hint.set_visible(!is_markdown);
+        reader.detail.set_body(text, is_markdown);
     }
 
     fn reload(self: &Rc<Self>) {
@@ -800,6 +680,13 @@ fn read_actions(
             if let MapEntry::Vacant(slot) = names.links.decisions.entry(id) {
                 if let Ok(Some(decision)) = services.decisions.get(id) {
                     slot.insert(decision_label(&decision));
+                }
+            }
+        }
+        if let Some(id) = action.task {
+            if let MapEntry::Vacant(slot) = names.tasks.entry(id) {
+                if let Ok(Some(task)) = services.kanban.get_task(id) {
+                    slot.insert(task.title.to_string());
                 }
             }
         }

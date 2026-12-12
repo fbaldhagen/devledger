@@ -86,24 +86,36 @@ impl NextActionService {
             })
     }
 
-    /// A decision always belongs to a project, so an action linked to one is
-    /// in that project: a missing project is filled in, a different one is
-    /// refused. (Journal entries have no such rule: an entry can be moved
-    /// between projects, so its actions would otherwise become uneditable.)
+    /// A decision, or a board task, always belongs to a project, so an
+    /// action linked to one is in that project: a missing project is filled
+    /// in, a different one is refused. (Journal entries have no such rule: an
+    /// entry can be moved between projects, so its actions would otherwise
+    /// become uneditable.)
     fn align_with_decision(&self, input: &NextActionInput) -> ApplicationResult<NextActionInput> {
         let mut input = input.clone();
-        let Some(decision) = input.decision else {
-            return Ok(input);
-        };
-        let Some(project) = self.store.decision_project(decision)? else {
-            return Err(ApplicationError::NotFound { entity: "decision" });
-        };
-        match input.project {
-            None => input.project = Some(project),
-            Some(chosen) if chosen != project => {
-                return Err(NextActionError::DecisionInOtherProject.into());
+        if let Some(decision) = input.decision {
+            let Some(project) = self.store.decision_project(decision)? else {
+                return Err(ApplicationError::NotFound { entity: "decision" });
+            };
+            match input.project {
+                None => input.project = Some(project),
+                Some(chosen) if chosen != project => {
+                    return Err(NextActionError::DecisionInOtherProject.into());
+                }
+                Some(_) => {}
             }
-            Some(_) => {}
+        }
+        if let Some(task) = input.task {
+            let Some(project) = self.store.task_project(task)? else {
+                return Err(ApplicationError::NotFound { entity: "task" });
+            };
+            match input.project {
+                None => input.project = Some(project),
+                Some(chosen) if chosen != project => {
+                    return Err(NextActionError::TaskInOtherProject.into());
+                }
+                Some(_) => {}
+            }
         }
         Ok(input)
     }

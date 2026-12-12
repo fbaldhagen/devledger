@@ -1349,6 +1349,9 @@ impl InMemoryStore {
             && action
                 .decision
                 .is_none_or(|id| state.decisions.contains_key(&id))
+            && action
+                .task
+                .is_none_or(|id| state.tasks.iter().any(|t| t.id == id))
     }
 }
 
@@ -1405,6 +1408,7 @@ impl NextActionStore for InMemoryStore {
                 ActionScope::Repository(id) => a.repository == Some(id),
                 ActionScope::JournalEntry(id) => a.journal_entry == Some(id),
                 ActionScope::Decision(id) => a.decision == Some(id),
+                ActionScope::Task(id) => a.task == Some(id),
             })
             .cloned()
             .collect();
@@ -1424,6 +1428,16 @@ impl NextActionStore for InMemoryStore {
 
     fn decision_project(&self, decision: DecisionId) -> StoreResult<Option<ProjectId>> {
         Ok(self.state().decisions.get(&decision).map(|d| d.project))
+    }
+
+    fn task_project(&self, task: TaskId) -> StoreResult<Option<ProjectId>> {
+        let state = self.state();
+        Ok(state
+            .tasks
+            .iter()
+            .find(|t| t.id == task)
+            .and_then(|t| state.columns.iter().find(|c| c.id == t.column))
+            .map(|c| c.project))
     }
 }
 
@@ -1638,6 +1652,12 @@ impl KanbanStore for InMemoryStore {
         state.tasks.retain(|t| t.id != id);
         if state.tasks.len() == before {
             return Err(StoreError::NotFound { entity: "task" });
+        }
+        // Like the database: an action only loses its link to the task.
+        for action in state.actions.values_mut() {
+            if action.task == Some(id) {
+                action.task = None;
+            }
         }
         Ok(())
     }

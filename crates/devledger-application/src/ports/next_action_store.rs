@@ -1,5 +1,6 @@
 use devledger_domain::decisions::DecisionId;
 use devledger_domain::journal::JournalEntryId;
+use devledger_domain::kanban::TaskId;
 use devledger_domain::next_actions::{NextAction, NextActionId};
 use devledger_domain::projects::ProjectId;
 use devledger_domain::repositories::RepositoryId;
@@ -14,12 +15,14 @@ pub enum ActionScope {
     Repository(RepositoryId),
     JournalEntry(JournalEntryId),
     Decision(DecisionId),
+    /// The actions linked to one board task.
+    Task(TaskId),
 }
 
 /// Persistence of next actions.
 pub trait NextActionStore: Send + Sync {
     /// Stores a new action. Fails with `Conflict` if the project, repository,
-    /// journal entry or decision it names does not exist.
+    /// journal entry, decision or task it names does not exist.
     fn insert_action(&self, action: &NextAction) -> StoreResult<()>;
 
     /// Replaces an action. `NotFound` if it does not exist; `Conflict` as for
@@ -40,4 +43,8 @@ pub trait NextActionStore: Send + Sync {
     /// The project a decision belongs to, or `None` if there is no such
     /// decision. Needed to keep an action and its decision in one project.
     fn decision_project(&self, decision: DecisionId) -> StoreResult<Option<ProjectId>>;
+
+    /// The project whose board holds a task, or `None` if there is no such
+    /// task. Needed to keep an action and its task in one project.
+    fn task_project(&self, task: TaskId) -> StoreResult<Option<ProjectId>>;
 }

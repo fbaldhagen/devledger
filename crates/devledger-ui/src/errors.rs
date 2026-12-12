@@ -33,6 +33,9 @@ fn next_action_message(error: &NextActionError) -> String {
         NextActionError::DecisionInOtherProject => {
             "That decision belongs to a different project.".to_owned()
         }
+        NextActionError::TaskInOtherProject => {
+            "That task is on a different project’s board.".to_owned()
+        }
     }
 }
 
@@ -351,6 +354,7 @@ mod tests {
             NextActionError::DescriptionTooLarge { max: 16_384 },
             NextActionError::DescriptionNul,
             NextActionError::DecisionInOtherProject,
+            NextActionError::TaskInOtherProject,
         ];
         let messages: Vec<String> = problems
             .into_iter()

@@ -1,5 +1,6 @@
 use devledger_domain::decisions::DecisionId;
 use devledger_domain::journal::JournalEntryId;
+use devledger_domain::kanban::TaskId;
 use devledger_domain::projects::ProjectId;
 use devledger_domain::repositories::RepositoryId;
 
@@ -33,6 +34,9 @@ pub enum SearchTarget {
     Repository(RepositoryId),
     JournalEntry(JournalEntryId),
     Decision(DecisionId),
+    /// A board task: the project whose board holds it, and the task. Search
+    /// does not find tasks; links from next actions open them (ADR 0032).
+    Task(ProjectId, TaskId),
 }
 
 /// One search result.

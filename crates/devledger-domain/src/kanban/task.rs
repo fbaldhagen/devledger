@@ -14,7 +14,7 @@ pub type TaskId = Id<Task>;
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct TaskInput {
     pub title: String,
-    /// Plain text; may be empty.
+    /// Markdown source; may be empty.
     pub description: String,
     pub repository: Option<RepositoryId>,
     pub journal_entry: Option<JournalEntryId>,
@@ -27,7 +27,9 @@ pub struct Task {
     pub id: TaskId,
     pub column: ColumnId,
     pub title: TaskTitle,
-    /// Plain text. Never interpreted as Markdown or markup.
+    /// Markdown source. Never interpreted here; the UI renders it safely
+    /// (ADR 0032). Text saved before slice 30 was plain text, which reads
+    /// the same as Markdown for ordinary sentences.
     pub description: String,
     pub repository: Option<RepositoryId>,
     pub journal_entry: Option<JournalEntryId>,

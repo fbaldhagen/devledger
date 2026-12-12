@@ -3,13 +3,16 @@ use std::sync::Arc;
 use devledger_domain::common::Timestamp;
 use devledger_domain::decisions::{Decision, DecisionId, DecisionInput, DecisionNumber};
 use devledger_domain::journal::{EntryInput, JournalEntry, JournalEntryId};
+use devledger_domain::kanban::{Column, Task, TaskId, TaskInput};
 use devledger_domain::next_actions::{ActionStatus, NextActionError, NextActionInput};
 use devledger_domain::projects::{Project, ProjectId, ProjectName};
 use devledger_domain::repositories::{Repository, RepositoryName};
 
 use super::*;
 use crate::error::ApplicationError;
-use crate::ports::{ActionScope, DecisionStore, JournalStore, ProjectStore, RepositoryStore};
+use crate::ports::{
+    ActionScope, DecisionStore, JournalStore, KanbanStore, ProjectStore, RepositoryStore,
+};
 use crate::testing::{InMemoryStore, ManualClock};
 
 struct World {
@@ -64,6 +67,25 @@ fn decision(w: &World, project: ProjectId) -> DecisionId {
     .unwrap();
     w.store.insert_decision(&decision).unwrap();
     decision.id
+}
+
+/// A task on `project`'s board (the board's first column is made on demand).
+fn task(w: &World, project: ProjectId) -> TaskId {
+    let column = Column::create(project, "To do", at(1)).unwrap();
+    w.store
+        .seed_columns(project, std::slice::from_ref(&column))
+        .unwrap();
+    let task = Task::create(
+        column.id,
+        &TaskInput {
+            title: "Ship it".to_owned(),
+            ..TaskInput::default()
+        },
+        at(1),
+    )
+    .unwrap();
+    w.store.insert_task(&task).unwrap();
+    task.id
 }
 
 fn input(title: &str) -> NextActionInput {
@@ -381,7 +403,10 @@ impl crate::ports::NextActionStore for CountingStore {
         self.inner.list_actions(scope)
     }
     fn decision_project(&self, d: DecisionId) -> crate::ports::StoreResult<Option<ProjectId>> {
-        self.inner.decision_project(d)
+        crate::ports::NextActionStore::decision_project(&*self.inner, d)
+    }
+    fn task_project(&self, t: TaskId) -> crate::ports::StoreResult<Option<ProjectId>> {
+        self.inner.task_project(t)
     }
 }
 
@@ -407,4 +432,130 @@ fn saving_an_unchanged_action_writes_nothing() {
     service.set_status(action.id, ActionStatus::Done).unwrap();
     service.set_status(action.id, ActionStatus::Done).unwrap();
     assert_eq!(writes(), 2, "marking done twice writes once");
+}
+
+#[test]
+fn a_task_fills_in_a_missing_project() {
+    let w = world();
+    let apollo = project(&w, "Apollo");
+    let mut linked = input("Do the thing");
+    linked.task = Some(task(&w, apollo));
+    let action = w.service.create(&linked).unwrap();
+    assert_eq!(action.project, Some(apollo));
+    assert_eq!(action.task, linked.task);
+}
+
+#[test]
+fn a_task_and_a_different_project_are_refused_on_create_and_update() {
+    let w = world();
+    let (apollo, gemini) = (project(&w, "Apollo"), project(&w, "Gemini"));
+    let on_apollo = task(&w, apollo);
+
+    let mut mixed = input("Do the thing");
+    mixed.task = Some(on_apollo);
+    mixed.project = Some(gemini);
+    assert!(matches!(
+        w.service.create(&mixed),
+        Err(ApplicationError::NextAction(
+            NextActionError::TaskInOtherProject
+        ))
+    ));
+    assert!(w.service.list(ActionScope::All).unwrap().is_empty());
+
+    // The update path: the action was valid when made.
+    let mut linked = input("Do the thing");
+    linked.task = Some(on_apollo);
+    let action = w.service.create(&linked).unwrap();
+    let mut moved = action.to_input();
+    moved.project = Some(gemini);
+    assert!(matches!(
+        w.service.update(action.id, &moved),
+        Err(ApplicationError::NextAction(
+            NextActionError::TaskInOtherProject
+        ))
+    ));
+    assert_eq!(
+        w.service.get(action.id).unwrap().unwrap().project,
+        Some(apollo)
+    );
+}
+
+#[test]
+fn a_task_that_does_not_exist_is_refused() {
+    let w = world();
+    let mut bad = input("A");
+    bad.task = Some(TaskId::generate());
+    assert!(matches!(
+        w.service.create(&bad),
+        Err(ApplicationError::NotFound { entity: "task" })
+    ));
+}
+
+#[test]
+fn a_decision_and_a_task_must_agree_on_the_project() {
+    let w = world();
+    let (apollo, gemini) = (project(&w, "Apollo"), project(&w, "Gemini"));
+    let mut mixed = input("A");
+    mixed.decision = Some(decision(&w, apollo));
+    mixed.task = Some(task(&w, gemini));
+    assert!(matches!(
+        w.service.create(&mixed),
+        Err(ApplicationError::NextAction(
+            NextActionError::TaskInOtherProject
+        ))
+    ));
+}
+
+#[test]
+fn listing_by_task_returns_only_its_actions() {
+    let w = world();
+    let apollo = project(&w, "Apollo");
+    let on_task = task(&w, apollo);
+    let mut linked = input("Linked");
+    linked.task = Some(on_task);
+    w.service.create(&linked).unwrap();
+    w.service.create(&input("Loose")).unwrap();
+    let titles: Vec<String> = w
+        .service
+        .list(ActionScope::Task(on_task))
+        .unwrap()
+        .iter()
+        .map(|a| a.title.to_string())
+        .collect();
+    assert_eq!(titles, ["Linked"]);
+}
+
+#[test]
+fn deleting_the_task_keeps_the_action_and_drops_the_link() {
+    use crate::kanban::KanbanService;
+    let w = world();
+    let apollo = project(&w, "Apollo");
+    let on_task = task(&w, apollo);
+    let mut linked = input("Keep me");
+    linked.task = Some(on_task);
+    let action = w.service.create(&linked).unwrap();
+
+    let kanban = KanbanService::new(w.store.clone(), w.clock.clone());
+    kanban.delete_task(on_task).unwrap();
+
+    let kept = w.service.get(action.id).unwrap().unwrap();
+    assert_eq!(kept.task, None);
+    assert_eq!(kept.project, Some(apollo), "only the link goes");
+}
+
+#[test]
+fn changing_only_the_task_counts_as_a_change() {
+    // A save that differs only in the task link must reach the store.
+    let w = world();
+    let apollo = project(&w, "Apollo");
+    let action = w.service.create(&input("A")).unwrap();
+    let mut changed = action.to_input();
+    changed.project = Some(apollo);
+    changed.task = Some(task(&w, apollo));
+    let saved = w.service.update(action.id, &changed).unwrap();
+    assert_eq!(saved.task, changed.task);
+    assert_eq!(
+        w.service.get(action.id).unwrap().unwrap().task,
+        changed.task
+    );
 }

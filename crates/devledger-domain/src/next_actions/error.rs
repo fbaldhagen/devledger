@@ -13,4 +13,6 @@ pub enum NextActionError {
     DescriptionNul,
     #[error("the decision belongs to a different project")]
     DecisionInOtherProject,
+    #[error("the task belongs to a different project")]
+    TaskInOtherProject,
 }

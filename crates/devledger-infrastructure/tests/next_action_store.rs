@@ -1,12 +1,13 @@
 //! Next-action persistence against real SQLite databases.
 
 use devledger_application::ports::{
-    ActionScope, DecisionStore, JournalStore, NextActionStore, ProjectStore, RepositoryStore,
-    StoreError,
+    ActionScope, DecisionStore, JournalStore, KanbanStore, NextActionStore, ProjectStore,
+    RepositoryStore, StoreError,
 };
 use devledger_domain::common::Timestamp;
 use devledger_domain::decisions::{Decision, DecisionInput};
 use devledger_domain::journal::{EntryInput, JournalEntry};
+use devledger_domain::kanban::{Column, Task, TaskId, TaskInput};
 use devledger_domain::next_actions::{ActionStatus, NextAction, NextActionId, NextActionInput};
 use devledger_domain::projects::{Project, ProjectName};
 use devledger_domain::repositories::{Repository, RepositoryName};
@@ -61,6 +62,27 @@ fn adr(store: &SqliteStore, project: &Project) -> Decision {
     decision
 }
 
+/// A task on a new board of `project`.
+fn board_task(store: &SqliteStore, project: &Project) -> TaskId {
+    let column = Column::create(project.id, "To do", at(1)).unwrap();
+    assert!(
+        store
+            .seed_columns(project.id, std::slice::from_ref(&column))
+            .unwrap()
+    );
+    let task = Task::create(
+        column.id,
+        &TaskInput {
+            title: "Ship it".to_owned(),
+            ..TaskInput::default()
+        },
+        at(1),
+    )
+    .unwrap();
+    store.insert_task(&task).unwrap();
+    task.id
+}
+
 fn action(title: &str, created: i64) -> NextAction {
     NextAction::create(
         &NextActionInput {
@@ -92,6 +114,7 @@ fn an_action_round_trips_with_every_field() {
     input.repository = Some(repo.id);
     input.journal_entry = Some(entry.id);
     input.decision = Some(decision.id);
+    input.task = Some(board_task(&store, &apollo));
     input.status = ActionStatus::Done;
     let full = NextAction::create(&input, at(10)).unwrap();
 
@@ -265,11 +288,14 @@ fn the_decision_project_lookup_finds_the_project_or_nothing() {
     let apollo = project(&store, "Apollo");
     let decision = adr(&store, &apollo);
     assert_eq!(
-        store.decision_project(decision.id).unwrap(),
+        NextActionStore::decision_project(&store, decision.id).unwrap(),
         Some(apollo.id)
     );
     store.delete_decision(decision.id).unwrap();
-    assert_eq!(store.decision_project(decision.id).unwrap(), None);
+    assert_eq!(
+        NextActionStore::decision_project(&store, decision.id).unwrap(),
+        None
+    );
 }
 
 #[test]
@@ -341,4 +367,94 @@ fn actions_survive_a_restart() {
     }
     let store = SqliteStore::open(&path).unwrap();
     assert_eq!(store.get_action(a.id).unwrap().unwrap(), a);
+}
+
+#[test]
+fn an_action_naming_a_missing_task_is_a_conflict() {
+    let store = store();
+    let mut input = action("Orphan", 10).to_input();
+    input.task = Some(TaskId::generate());
+    let orphan = NextAction::create(&input, at(10)).unwrap();
+    assert!(matches!(
+        store.insert_action(&orphan),
+        Err(StoreError::Conflict { .. })
+    ));
+    // And on update, where the action existed without it.
+    let plain = action("Plain", 11);
+    store.insert_action(&plain).unwrap();
+    let mut with_task = plain.clone();
+    with_task.task = Some(TaskId::generate());
+    assert!(matches!(
+        store.update_action(&with_task),
+        Err(StoreError::Conflict { .. })
+    ));
+    assert_eq!(store.get_action(plain.id).unwrap().unwrap().task, None);
+}
+
+#[test]
+fn actions_are_listed_by_task_and_the_link_updates() {
+    let store = store();
+    let apollo = project(&store, "Apollo");
+    let task = board_task(&store, &apollo);
+    let mut linked = action("Linked", 10);
+    linked.task = Some(task);
+    store.insert_action(&linked).unwrap();
+    store.insert_action(&action("Loose", 11)).unwrap();
+    assert_eq!(titles(&store, ActionScope::Task(task)), ["Linked"]);
+
+    linked.task = None;
+    store.update_action(&linked).unwrap();
+    assert!(titles(&store, ActionScope::Task(task)).is_empty());
+}
+
+#[test]
+fn deleting_the_task_keeps_the_action_and_clears_the_link() {
+    let store = store();
+    let apollo = project(&store, "Apollo");
+    let task = board_task(&store, &apollo);
+    let mut linked = action("Keep me", 10);
+    linked.task = Some(task);
+    linked.project = Some(apollo.id);
+    store.insert_action(&linked).unwrap();
+
+    store.delete_task(task).unwrap();
+    let kept = store.get_action(linked.id).unwrap().unwrap();
+    assert_eq!(kept.task, None);
+    assert_eq!(kept.project, Some(apollo.id));
+}
+
+#[test]
+fn a_tasks_project_is_the_project_of_its_boards_column() {
+    let store = store();
+    let (apollo, gemini) = (project(&store, "Apollo"), project(&store, "Gemini"));
+    let (on_apollo, on_gemini) = (board_task(&store, &apollo), board_task(&store, &gemini));
+    assert_eq!(store.task_project(on_apollo).unwrap(), Some(apollo.id));
+    assert_eq!(store.task_project(on_gemini).unwrap(), Some(gemini.id));
+    assert_eq!(store.task_project(TaskId::generate()).unwrap(), None);
+}
+
+#[test]
+fn a_database_from_before_the_link_gets_the_column_on_upgrade() {
+    // Build a version-9 database by hand, add an action, then open it.
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("old.db");
+    {
+        let first = SqliteStore::open(&path).unwrap();
+        let a = action("Old", 10);
+        first.insert_action(&a).unwrap();
+    }
+    {
+        // Rewind: drop the column and the version, as a slice-29 file would be.
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "DROP INDEX idx_actions_task; ALTER TABLE next_actions DROP COLUMN task_id; \
+             PRAGMA user_version = 9;",
+        )
+        .unwrap();
+    }
+    let upgraded = SqliteStore::open(&path).unwrap();
+    assert_eq!(upgraded.schema_version().unwrap(), SCHEMA_VERSION);
+    let all = upgraded.list_actions(ActionScope::All).unwrap();
+    assert_eq!(all.len(), 1);
+    assert_eq!(all[0].task, None);
 }

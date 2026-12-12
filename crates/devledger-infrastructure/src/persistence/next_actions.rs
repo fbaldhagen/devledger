@@ -3,6 +3,7 @@
 use devledger_application::ports::{ActionScope, NextActionStore, StoreResult};
 use devledger_domain::common::Timestamp;
 use devledger_domain::decisions::DecisionId;
+use devledger_domain::kanban::TaskId;
 use devledger_domain::next_actions::{ActionTitle, NextAction, NextActionId};
 use devledger_domain::projects::ProjectId;
 use rusqlite::types::Type;
@@ -15,7 +16,7 @@ use super::codec::{
 use super::{SqliteStore, require_change};
 
 const COLUMNS: &str = "id, title, description, project_id, repository_id, journal_entry_id, \
-                       decision_id, completed_at, created_at, updated_at";
+                       decision_id, completed_at, created_at, updated_at, task_id";
 
 fn action_from_row(row: &Row<'_>) -> rusqlite::Result<NextAction> {
     let title: String = row.get(1)?;
@@ -30,6 +31,7 @@ fn action_from_row(row: &Row<'_>) -> rusqlite::Result<NextAction> {
         completed_at: read_opt_timestamp(row, 7)?,
         created_at: read_timestamp(row, 8)?,
         updated_at: read_timestamp(row, 9)?,
+        task: read_opt_id(row, 10)?,
     })
 }
 
@@ -42,6 +44,7 @@ pub(super) fn list_in(conn: &Connection, scope: ActionScope) -> rusqlite::Result
         ActionScope::Repository(id) => ("repository_id = ?1", Some(id_text(id))),
         ActionScope::JournalEntry(id) => ("journal_entry_id = ?1", Some(id_text(id))),
         ActionScope::Decision(id) => ("decision_id = ?1", Some(id_text(id))),
+        ActionScope::Task(id) => ("task_id = ?1", Some(id_text(id))),
     };
     // Open first, oldest first; then done, newest completion first.
     let sql = format!(
@@ -64,7 +67,7 @@ impl NextActionStore for SqliteStore {
             conn.execute(
                 &format!(
                     "INSERT INTO next_actions ({COLUMNS}) \
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)"
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)"
                 ),
                 params![
                     id_text(action.id),
@@ -77,6 +80,7 @@ impl NextActionStore for SqliteStore {
                     action.completed_at.map(Timestamp::unix_millis),
                     action.created_at.unix_millis(),
                     action.updated_at.unix_millis(),
+                    opt_id_text(action.task),
                 ],
             )
             .map(|_| ())
@@ -88,7 +92,7 @@ impl NextActionStore for SqliteStore {
             conn.execute(
                 "UPDATE next_actions SET title = ?2, description = ?3, project_id = ?4, \
                  repository_id = ?5, journal_entry_id = ?6, decision_id = ?7, \
-                 completed_at = ?8, updated_at = ?9 WHERE id = ?1",
+                 completed_at = ?8, updated_at = ?9, task_id = ?10 WHERE id = ?1",
                 params![
                     id_text(action.id),
                     action.title.as_str(),
@@ -99,6 +103,7 @@ impl NextActionStore for SqliteStore {
                     opt_id_text(action.decision),
                     action.completed_at.map(Timestamp::unix_millis),
                     action.updated_at.unix_millis(),
+                    opt_id_text(action.task),
                 ],
             )
         })?;
@@ -133,6 +138,21 @@ impl NextActionStore for SqliteStore {
                 .query_row(
                     "SELECT project_id FROM architectural_decisions WHERE id = ?1",
                     [id_text(decision)],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            text.map(|t| t.parse().map_err(|e| conversion_failure(0, Type::Text, e)))
+                .transpose()
+        })
+    }
+
+    fn task_project(&self, task: TaskId) -> StoreResult<Option<ProjectId>> {
+        self.with_connection(|conn| {
+            let text: Option<String> = conn
+                .query_row(
+                    "SELECT c.project_id FROM board_tasks t \
+                     JOIN board_columns c ON c.id = t.column_id WHERE t.id = ?1",
+                    [id_text(task)],
                     |row| row.get(0),
                 )
                 .optional()?;
