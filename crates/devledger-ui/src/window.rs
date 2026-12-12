@@ -151,15 +151,15 @@ pub fn build(
         .build();
 
     *sidebar_slot.borrow_mut() = Some(sidebar.clone());
-    let (navigate, replay) = search_navigation(
-        &sidebar_slot,
-        &projects,
-        &repositories,
-        &journal,
-        &decisions,
-        ctx.banner(),
-        &navigator,
-    );
+    let jump_views = JumpViews {
+        projects: Rc::clone(&projects),
+        repositories: Rc::clone(&repositories),
+        journal: Rc::clone(&journal),
+        decisions: Rc::clone(&decisions),
+        board: Rc::clone(&board),
+    };
+    let (navigate, replay) =
+        search_navigation(&sidebar_slot, &jump_views, ctx.banner(), &navigator);
     ctx.set_navigate(Rc::clone(&navigate));
     journal.connect_navigate(Rc::clone(&navigate));
     board.connect_navigate(Rc::clone(&navigate));
@@ -178,22 +178,29 @@ pub fn build(
     window
 }
 
+/// The views a search result or link can land on.
+struct JumpViews {
+    projects: Rc<ProjectsView>,
+    repositories: Rc<RepositoriesView>,
+    journal: Rc<JournalView>,
+    decisions: Rc<DecisionsView>,
+    board: Rc<BoardView>,
+}
+
 /// Where a search result or link goes: show its section and select the item.
 ///
 /// Returns the function to call for a new jump, which also records it in the
 /// back/forward history, and the function that replays a recorded place.
 fn search_navigation(
     sidebar_slot: &Rc<RefCell<Option<gtk::ListBox>>>,
-    projects: &Rc<ProjectsView>,
-    repositories: &Rc<RepositoriesView>,
-    journal: &Rc<JournalView>,
-    decisions: &Rc<DecisionsView>,
+    views: &JumpViews,
     banner: &Banner,
     navigator: &Rc<Navigator>,
 ) -> (Navigate, Replay) {
     let slot = Rc::clone(sidebar_slot);
-    let (projects, repositories) = (Rc::clone(projects), Rc::clone(repositories));
-    let (journal, decisions) = (Rc::clone(journal), Rc::clone(decisions));
+    let (projects, repositories) = (Rc::clone(&views.projects), Rc::clone(&views.repositories));
+    let (journal, decisions) = (Rc::clone(&views.journal), Rc::clone(&views.decisions));
+    let board = Rc::clone(&views.board);
     let banner = banner.clone();
     // Shows the target; `false` when a view refused because it is being edited.
     let go: Rc<dyn Fn(SearchTarget) -> bool> = Rc::new(move |target| {
@@ -222,6 +229,10 @@ fn search_navigation(
                     );
                 }
                 Section::Decisions
+            }
+            SearchTarget::Task(project, task) => {
+                board.open_task(project, task);
+                Section::Board
             }
         };
         if let Some(sidebar) = slot.borrow().as_ref() {

@@ -46,6 +46,10 @@ const MIGRATIONS: &[Migration] = &[
         version: 9,
         sql: include_str!("migrations/0009_kanban.sql"),
     },
+    Migration {
+        version: 10,
+        sql: include_str!("migrations/0010_action_task_link.sql"),
+    },
 ];
 
 /// Schema version produced by the newest migration.

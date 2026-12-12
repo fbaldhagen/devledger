@@ -114,6 +114,35 @@ pub fn card_detail(task: &Task) -> String {
     first_line(&task.description)
 }
 
+/// The line under a task's title in its reader: which column it is in, when
+/// it was added, and when it was last changed (only if that differs).
+#[must_use]
+pub fn reader_lines(board: &Board, task: &Task, time: &dyn Fn(Timestamp) -> String) -> Vec<String> {
+    let mut lines = Vec::new();
+    if let Some(column) = board.columns.iter().find(|c| c.id == task.column) {
+        lines.push(format!("In {}", column.name));
+    }
+    lines.push(format!("Added {}", time(task.created_at)));
+    if task.updated_at != task.created_at {
+        lines.push(format!("Changed {}", time(task.updated_at)));
+    }
+    lines
+}
+
+/// Which task the reader shows after a board was read. A task that was asked
+/// for (`pending`, from a link) wins if it is on the board; otherwise the one
+/// already open stays open while it still exists; otherwise the reader closes
+/// (`None`): deleting from the reader, or a task that vanished, ends there.
+#[must_use]
+pub fn reader_after_load(
+    board: &Board,
+    pending: Option<TaskId>,
+    open: Option<TaskId>,
+) -> Option<TaskId> {
+    let on_board = |id: &TaskId| board.tasks.iter().any(|t| t.id == *id);
+    pending.filter(on_board).or_else(|| open.filter(on_board))
+}
+
 /// Where a card can go from where it is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CardMoves {
@@ -364,7 +393,7 @@ impl TaskForm {
     pub fn fields(&self, initial: &TaskInput) -> Vec<FieldSpec> {
         let mut fields = vec![
             FieldSpec::single_line("Title", initial.title.clone()),
-            FieldSpec::multi_line("Details (optional)", initial.description.clone()),
+            FieldSpec::markdown("Details (optional)", initial.description.clone()),
         ];
         if let Some(c) = &self.repository {
             fields.push(FieldSpec::choice_selected(
@@ -460,6 +489,43 @@ mod tests {
         ];
         let ids = tasks.iter().map(|t| t.id).collect();
         (Board { columns, tasks }, ids)
+    }
+
+    #[test]
+    fn the_reader_names_the_column_and_shows_a_change_only_if_there_is_one() {
+        let (board, ids) = sample();
+        let untouched = board.tasks.iter().find(|t| t.id == ids[3]).unwrap();
+        assert_eq!(reader_lines(&board, untouched, &time), ["In B", "Added @1"]);
+        let mut edited = untouched.clone();
+        edited.updated_at = at(9);
+        assert_eq!(
+            reader_lines(&board, &edited, &time),
+            ["In B", "Added @1", "Changed @9"]
+        );
+        let mut homeless = untouched.clone();
+        homeless.column = ColumnId::generate();
+        assert_eq!(reader_lines(&board, &homeless, &time), ["Added @1"]);
+    }
+
+    #[test]
+    fn after_a_load_the_reader_shows_the_asked_for_task_else_the_open_one_else_closes() {
+        let (board, ids) = sample();
+        let gone = TaskId::generate();
+        // A task asked for by a link wins over the one open.
+        assert_eq!(
+            reader_after_load(&board, Some(ids[2]), Some(ids[0])),
+            Some(ids[2])
+        );
+        // An asked-for task that is not on the board falls back to the open one.
+        assert_eq!(
+            reader_after_load(&board, Some(gone), Some(ids[0])),
+            Some(ids[0])
+        );
+        // The open one stays while it exists...
+        assert_eq!(reader_after_load(&board, None, Some(ids[1])), Some(ids[1]));
+        // ...and the reader closes when it is gone, or nothing was open.
+        assert_eq!(reader_after_load(&board, None, Some(gone)), None);
+        assert_eq!(reader_after_load(&board, None, None), None);
     }
 
     #[test]

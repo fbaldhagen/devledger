@@ -4,6 +4,7 @@ use std::collections::HashMap;
 
 use devledger_application::ports::SearchTarget;
 use devledger_domain::common::Timestamp;
+use devledger_domain::kanban::TaskId;
 use devledger_domain::next_actions::{ActionStatus, NextAction, NextActionInput};
 use devledger_domain::projects::ProjectId;
 use devledger_domain::repositories::RepositoryId;
@@ -20,11 +21,14 @@ pub const COMPACT_MAX_HEIGHT: i32 = 440;
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Names {
     pub projects: HashMap<ProjectId, String>,
+    pub tasks: HashMap<TaskId, String>,
     pub links: LinkNames,
 }
 
 /// The links an action shows, in a fixed order: project, repository, note,
-/// decision. Each says where it goes.
+/// decision, task. Each says where it goes. (A task is opened through its
+/// project, so a task link needs the action's project; the application
+/// layer always fills it in.)
 #[must_use]
 pub fn action_links(action: &NextAction, names: &Names) -> Vec<CardLink> {
     let mut links = Vec::new();
@@ -71,6 +75,16 @@ pub fn action_links(action: &NextAction, names: &Names) -> Vec<CardLink> {
             target: SearchTarget::Decision(id),
         });
     }
+    if let (Some(task), Some(project)) = (action.task, action.project) {
+        let label = names
+            .tasks
+            .get(&task)
+            .map_or_else(|| "Task".to_owned(), |title| format!("Task · {title}"));
+        links.push(CardLink {
+            label,
+            target: SearchTarget::Task(project, task),
+        });
+    }
     links
 }
 
@@ -80,7 +94,8 @@ pub struct ActionRow {
     pub title: String,
     /// Second line: first line of the description, then when it happened.
     pub detail: String,
-    /// Third line: where the action points (repository, note, decision), or
+    /// Third line: where the action points (repository, note, decision,
+    /// task), or
     /// empty. The project is left out: a list is already about one place.
     pub links: String,
     pub done: bool,
@@ -576,6 +591,69 @@ mod tests {
         assert_eq!(links[1].target, SearchTarget::Repository(repo));
         assert_eq!(links[2].target, SearchTarget::JournalEntry(entry));
         assert_eq!(links[3].target, SearchTarget::Decision(adr));
+    }
+
+    #[test]
+    fn a_task_link_comes_last_names_the_task_and_opens_it_through_its_project() {
+        let (project, task) = (ProjectId::generate(), TaskId::generate());
+        let action = linked(NextActionInput {
+            project: Some(project),
+            decision: Some(devledger_domain::decisions::DecisionId::generate()),
+            task: Some(task),
+            ..NextActionInput::default()
+        });
+        let mut names = Names::default();
+        names.tasks.insert(task, "Ship it".to_owned());
+        let links = action_links(&action, &names);
+        let last = links.last().unwrap();
+        assert_eq!(last.label, "Task · Ship it");
+        assert_eq!(last.target, SearchTarget::Task(project, task));
+        assert_eq!(links.len(), 3, "project, decision, task");
+
+        // An unread name still shows, with a plain word.
+        let unnamed = action_links(&action, &Names::default());
+        assert_eq!(unnamed.last().unwrap().label, "Task");
+    }
+
+    #[test]
+    fn a_task_link_without_a_project_is_left_out_rather_than_guessed() {
+        // The application layer always fills the project in; a row that
+        // somehow lacks it must not invent where the task is.
+        let action = linked(NextActionInput {
+            task: Some(TaskId::generate()),
+            ..NextActionInput::default()
+        });
+        assert!(action_links(&action, &Names::default()).is_empty());
+    }
+
+    #[test]
+    fn a_list_row_names_the_task_but_not_the_project() {
+        let (project, task) = (ProjectId::generate(), TaskId::generate());
+        let action = linked(NextActionInput {
+            project: Some(project),
+            task: Some(task),
+            ..NextActionInput::default()
+        });
+        let mut names = Names::default();
+        names.projects.insert(project, "Ledger".to_owned());
+        names.tasks.insert(task, "Ship it".to_owned());
+        assert_eq!(
+            row(&action, &names, &|t| format!("@{}", t.unix_millis())).links,
+            "Task · Ship it"
+        );
+    }
+
+    #[test]
+    fn editing_an_action_keeps_its_task() {
+        let task = TaskId::generate();
+        let base = NextActionInput {
+            task: Some(task),
+            ..NextActionInput::default()
+        };
+        let edited = apply_edit(&base, "New title", "New text", RepositoryEdit::Keep);
+        assert_eq!(edited.task, Some(task));
+        let with_repo = apply_edit(&base, "T", "", RepositoryEdit::Set(None));
+        assert_eq!(with_repo.task, Some(task));
     }
 
     #[test]

@@ -7,23 +7,27 @@ use std::collections::hash_map::Entry as MapEntry;
 use std::rc::Rc;
 
 use devledger_application::kanban::Board;
-use devledger_application::ports::{ArchiveFilter, SearchTarget};
+use devledger_application::ports::{ActionScope, ArchiveFilter, SearchTarget};
 use devledger_application::{AppServices, ApplicationResult};
 use devledger_domain::decisions::Decision;
 use devledger_domain::journal::JournalEntry;
 use devledger_domain::kanban::{Column, ColumnId, Task, TaskId, TaskInput};
+use devledger_domain::next_actions::NextActionInput;
 use devledger_domain::projects::{Project, ProjectId};
 use devledger_domain::repositories::RepositoryId;
 use gtk4 as gtk;
 use gtk4::prelude::*;
-use gtk4::{gdk, gio, graphene, pango};
+use gtk4::{gdk, gio, glib, graphene, pango};
 
 use super::journal::set_options;
-use super::{heading, parent_window};
+use super::{NextActionsPanel, PanelContext, heading, parent_window};
+use crate::actions;
 use crate::board::{
     self, CardLink, LinkNames, TaskForm, card_links, card_moves, column_moves, decision_label,
 };
-use crate::components::{FieldSpec, FormSpec, StateStack, first_available, present_form};
+use crate::components::{
+    DetailReader, FieldSpec, FormSpec, ReaderLabels, StateStack, first_available, present_form,
+};
 use crate::context::UiContext;
 use crate::errors::user_message;
 use crate::format;
@@ -51,6 +55,43 @@ pub struct BoardView {
     inner: Rc<Inner>,
 }
 
+/// The task reader: the shared reader, a menu to move the task to another
+/// column, and the task's own next actions underneath (ADR 0032).
+struct TaskReader {
+    detail: DetailReader,
+    moves: gtk::MenuButton,
+    actions: NextActionsPanel,
+}
+
+impl TaskReader {
+    fn new(ctx: &UiContext) -> Self {
+        let detail = DetailReader::new(
+            ctx,
+            &ReaderLabels {
+                back: "Board",
+                back_tooltip: "Back to the board",
+                back_accessible: "Back to the board",
+                edit_tooltip: "Edit this task",
+                delete_tooltip: "Delete this task",
+                delete_accessible: "Delete this task",
+            },
+        );
+        let moves = gtk::MenuButton::builder()
+            .label("Move to…")
+            .tooltip_text("Move this task to another column")
+            .build();
+        detail.add_action(&moves);
+        let actions = NextActionsPanel::new(ctx);
+        actions.widget().set_margin_top(6);
+        detail.append_content(actions.widget());
+        Self {
+            detail,
+            moves,
+            actions,
+        }
+    }
+}
+
 struct Inner {
     ctx: UiContext,
     root: gtk::Box,
@@ -60,6 +101,13 @@ struct Inner {
     columns_row: gtk::Box,
     /// The sideways scroller around the columns (it follows a drag near its edges).
     columns_scroller: gtk::ScrolledWindow,
+    /// The board (page `board`) or a task's reader (page `task`).
+    pages: gtk::Stack,
+    reader: TaskReader,
+    /// The task the reader is showing, if it is showing one.
+    open: Cell<Option<TaskId>>,
+    /// A task a link asked for, opened as soon as its board has been read.
+    pending: Cell<Option<TaskId>>,
     state: StateStack,
     projects: RefCell<Vec<Project>>,
     selected: Cell<Option<ProjectId>>,
@@ -163,6 +211,14 @@ impl BoardView {
                 add_column,
                 columns_row,
                 columns_scroller: scroller.clone(),
+                pages: gtk::Stack::builder()
+                    .hhomogeneous(true)
+                    .vhomogeneous(true)
+                    .vexpand(true)
+                    .build(),
+                reader: TaskReader::new(ctx),
+                open: Cell::new(None),
+                pending: Cell::new(None),
                 state,
                 projects: RefCell::new(Vec::new()),
                 selected: Cell::new(None),
@@ -173,7 +229,23 @@ impl BoardView {
                 dragging: Cell::new(None),
             }
         });
-        root.append(inner.state.widget());
+        inner.pages.add_named(inner.state.widget(), Some("board"));
+        let reader_card = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .margin_start(12)
+            .margin_end(12)
+            .margin_top(8)
+            .margin_bottom(12)
+            .css_classes(["dl-card"])
+            .build();
+        reader_card.append(&inner.reader.detail.page);
+        let reader_scroller = gtk::ScrolledWindow::builder()
+            .child(&reader_card)
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .vexpand(true)
+            .build();
+        inner.pages.add_named(&reader_scroller, Some("task"));
+        root.append(&inner.pages);
         Inner::wire(&inner);
         Self { root, inner }
     }
@@ -190,6 +262,13 @@ impl BoardView {
     /// Where a card's links go (the window supplies it).
     pub fn connect_navigate(&self, navigate: Navigate) {
         *self.inner.navigate.borrow_mut() = Some(navigate);
+    }
+
+    /// Opens a task's reader on `project`'s board (a link from a next action
+    /// does this). If the board is not the one shown, or not yet read, the
+    /// task opens as soon as it has been.
+    pub fn open_task(&self, project: ProjectId, task: TaskId) {
+        self.inner.open_task_from_link(project, task);
     }
 
     /// Makes `project` the one whose board is shown the next time the
@@ -220,6 +299,7 @@ impl Inner {
                     .map(|p| p.id);
                 if chosen.is_some() && chosen != this.selected.get() {
                     this.selected.set(chosen);
+                    this.close_reader();
                     this.load_board();
                 }
             }
@@ -229,6 +309,26 @@ impl Inner {
             move |_| this.new_column()
         });
         this.add_column.set_sensitive(false);
+        this.reader.detail.back.connect_clicked({
+            let this = Rc::clone(this);
+            move |_| this.close_reader()
+        });
+        this.reader.detail.edit.connect_clicked({
+            let this = Rc::clone(this);
+            move |_| {
+                if let Some(id) = this.open.get() {
+                    this.edit_task(id);
+                }
+            }
+        });
+        this.reader.detail.delete.connect_clicked({
+            let this = Rc::clone(this);
+            move |_| {
+                if let Some(id) = this.open.get() {
+                    this.confirm_delete_task(id);
+                }
+            }
+        });
     }
 
     // ---- loading -------------------------------------------------------
@@ -258,6 +358,7 @@ impl Inner {
 
     fn apply_projects(self: &Rc<Self>, projects: Vec<Project>) {
         if projects.is_empty() {
+            self.close_reader();
             self.selected.set(None);
             *self.loaded.borrow_mut() = None;
             self.add_column.set_sensitive(false);
@@ -306,9 +407,11 @@ impl Inner {
                         *this.loaded.borrow_mut() = Some(loaded);
                         this.render();
                         this.state.show_content();
+                        this.sync_reader();
                     }
                     Err(error) => {
                         *this.loaded.borrow_mut() = None;
+                        this.close_reader();
                         this.add_column.set_sensitive(false);
                         this.state.show_error(&user_message(&error));
                     }
@@ -487,6 +590,10 @@ impl Inner {
         let column = task.column;
 
         let mut items = vec![
+            Entry::item("Open", {
+                let this = Rc::clone(self);
+                move || this.open_task(id)
+            }),
             Entry::item("Edit…", {
                 let this = Rc::clone(self);
                 move || this.edit_task(id)
@@ -545,9 +652,42 @@ impl Inner {
             card.append(&self.link_button(&link));
         }
 
+        self.open_on_activate(&card, id, &title);
         self.make_draggable(&card, &card, Dragged::Task(id));
         self.accept_drops_on_card(&card, id, column, order, column_scroller);
         card
+    }
+
+    /// A click, or Enter or Space on the focused card, opens the task. The
+    /// card's own buttons (links, menu) take their clicks first, and a drag
+    /// cancels the click, so neither opens it by accident.
+    fn open_on_activate(self: &Rc<Self>, card: &gtk::Box, id: TaskId, title: &str) {
+        card.set_focusable(true);
+        card.set_cursor_from_name(Some("pointer"));
+        card.update_property(&[gtk::accessible::Property::Label(&format!(
+            "Task {title}. Press Enter to open."
+        ))]);
+        let click = gtk::GestureClick::builder().button(1).build();
+        click.connect_released({
+            let this = Rc::clone(self);
+            move |_, _, _, _| this.open_task(id)
+        });
+        card.add_controller(click);
+        let keys = gtk::EventControllerKey::new();
+        keys.connect_key_pressed({
+            let this = Rc::clone(self);
+            move |controller, key, _, _| {
+                let on_card = controller.widget().is_some_and(|w| w.is_focus());
+                let activates =
+                    matches!(key, gdk::Key::Return | gdk::Key::KP_Enter | gdk::Key::space);
+                if on_card && activates {
+                    this.open_task(id);
+                    return glib::Propagation::Stop;
+                }
+                glib::Propagation::Proceed
+            }
+        });
+        card.add_controller(keys);
     }
 
     // ---- drag and drop -------------------------------------------------
@@ -866,6 +1006,103 @@ impl Inner {
         );
     }
 
+    // ---- the task reader -----------------------------------------------
+
+    /// A link asked for a task: show it once its board is here.
+    fn open_task_from_link(self: &Rc<Self>, project: ProjectId, task: TaskId) {
+        let present = self.selected.get() == Some(project)
+            && self
+                .loaded
+                .borrow()
+                .as_ref()
+                .is_some_and(|l| l.board.tasks.iter().any(|t| t.id == task));
+        self.pending.set(Some(task));
+        self.selected.set(Some(project));
+        if present {
+            self.sync_reader();
+        } else {
+            self.reload();
+        }
+    }
+
+    /// Opens the reader on a task of the board shown.
+    fn open_task(self: &Rc<Self>, id: TaskId) {
+        self.pending.set(Some(id));
+        self.sync_reader();
+    }
+
+    /// Brings the reader in line with the board just read: the task asked
+    /// for, else the one open, else back to the board.
+    fn sync_reader(self: &Rc<Self>) {
+        let next =
+            self.loaded.borrow().as_ref().and_then(|l| {
+                board::reader_after_load(&l.board, self.pending.get(), self.open.get())
+            });
+        let newly = next != self.open.get();
+        self.pending.set(None);
+        let Some(id) = next else {
+            self.close_reader();
+            return;
+        };
+        self.open.set(Some(id));
+        self.render_reader(id);
+        self.pages.set_visible_child_name("task");
+        if newly {
+            self.reader.detail.back.grab_focus();
+        }
+    }
+
+    fn close_reader(&self) {
+        self.open.set(None);
+        self.pending.set(None);
+        self.pages.set_visible_child_name("board");
+    }
+
+    fn render_reader(self: &Rc<Self>, id: TaskId) {
+        let (task, when, targets, moves, project) = {
+            let loaded = self.loaded.borrow();
+            let Some(loaded) = loaded.as_ref() else {
+                return;
+            };
+            let Some(task) = loaded.board.tasks.iter().find(|t| t.id == id).cloned() else {
+                return;
+            };
+            let when = board::reader_lines(&loaded.board, &task, &format::timestamp);
+            let targets = card_links(&task, &loaded.names);
+            let moves = card_moves(&loaded.board, id)
+                .map(|m| m.to_columns)
+                .unwrap_or_default();
+            (task, when, targets, moves, self.selected.get())
+        };
+        let reader = &self.reader;
+        reader.detail.set_title(&task.title.to_string(), false);
+        reader.detail.set_meta(&when.join(" · "));
+        reader.detail.set_links(&self.ctx, &targets);
+        let (text, is_markdown) = actions::description_or_hint(&task.description);
+        reader.detail.set_body(text, is_markdown);
+
+        reader.moves.set_sensitive(!moves.is_empty());
+        let items = moves
+            .into_iter()
+            .map(|(target, name)| {
+                let this = Rc::clone(self);
+                Entry::item(name, move || this.move_task(id, target, usize::MAX))
+            })
+            .collect();
+        reader.moves.set_popover(Some(&menu_popover(items)));
+
+        if let Some(project) = project {
+            reader.actions.show(PanelContext {
+                scope: ActionScope::Task(id),
+                links: NextActionInput {
+                    project: Some(project),
+                    task: Some(id),
+                    ..NextActionInput::default()
+                },
+            });
+        }
+    }
+
     // ---- tasks ---------------------------------------------------------
 
     fn find_task(&self, id: TaskId) -> Option<Task> {
@@ -1075,7 +1312,8 @@ fn read_choices(services: &AppServices, project: ProjectId) -> ApplicationResult
 
 /// A "more" button that opens a popover of flat buttons. `None` entries are
 /// separators. Disabled entries are shown greyed out.
-fn menu_button(subject: &str, items: Vec<Entry>) -> gtk::MenuButton {
+/// A popover of flat buttons for `items`; choosing one closes it first.
+fn menu_popover(items: Vec<Entry>) -> gtk::Popover {
     let list = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .spacing(2)
@@ -1102,9 +1340,13 @@ fn menu_button(subject: &str, items: Vec<Entry>) -> gtk::MenuButton {
         });
         list.append(&button);
     }
+    popover
+}
+
+fn menu_button(subject: &str, items: Vec<Entry>) -> gtk::MenuButton {
     let button = gtk::MenuButton::builder()
         .icon_name("view-more-symbolic")
-        .popover(&popover)
+        .popover(&menu_popover(items))
         .valign(gtk::Align::Start)
         .tooltip_text("Actions")
         .css_classes(["flat"])

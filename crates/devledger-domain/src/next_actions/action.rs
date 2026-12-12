@@ -4,6 +4,7 @@ use super::{ActionTitle, NextActionError};
 use crate::common::{Id, Timestamp, UnknownVariant};
 use crate::decisions::DecisionId;
 use crate::journal::JournalEntryId;
+use crate::kanban::TaskId;
 use crate::projects::ProjectId;
 use crate::repositories::RepositoryId;
 
@@ -55,6 +56,9 @@ pub struct NextActionInput {
     pub repository: Option<RepositoryId>,
     pub journal_entry: Option<JournalEntryId>,
     pub decision: Option<DecisionId>,
+    /// A board task this action belongs to (it must be on the action's
+    /// project's board; the application layer checks that).
+    pub task: Option<TaskId>,
     pub status: ActionStatus,
 }
 
@@ -75,6 +79,9 @@ pub struct NextAction {
     pub repository: Option<RepositoryId>,
     pub journal_entry: Option<JournalEntryId>,
     pub decision: Option<DecisionId>,
+    /// The board task it is linked to. The link is one way: the task does
+    /// not own the action, and deleting the task only clears this field.
+    pub task: Option<TaskId>,
     /// When it was marked done; `None` while it is open.
     pub completed_at: Option<Timestamp>,
     pub created_at: Timestamp,
@@ -88,6 +95,7 @@ struct Content {
     repository: Option<RepositoryId>,
     journal_entry: Option<JournalEntryId>,
     decision: Option<DecisionId>,
+    task: Option<TaskId>,
     status: ActionStatus,
 }
 
@@ -113,6 +121,7 @@ fn validate(input: &NextActionInput) -> Result<Content, NextActionError> {
         repository: input.repository,
         journal_entry: input.journal_entry,
         decision: input.decision,
+        task: input.task,
         status: input.status,
     })
 }
@@ -130,6 +139,7 @@ impl NextAction {
             repository: content.repository,
             journal_entry: content.journal_entry,
             decision: content.decision,
+            task: content.task,
             completed_at: (content.status == ActionStatus::Done).then_some(now),
             created_at: now,
             updated_at: now,
@@ -167,6 +177,7 @@ impl NextAction {
             && self.repository == content.repository
             && self.journal_entry == content.journal_entry
             && self.decision == content.decision
+            && self.task == content.task
             && self.completed_at == completed_at;
         if unchanged {
             return Ok(false);
@@ -177,6 +188,7 @@ impl NextAction {
         self.repository = content.repository;
         self.journal_entry = content.journal_entry;
         self.decision = content.decision;
+        self.task = content.task;
         self.completed_at = completed_at;
         self.updated_at = now;
         Ok(true)
@@ -192,6 +204,7 @@ impl NextAction {
             repository: self.repository,
             journal_entry: self.journal_entry,
             decision: self.decision,
+            task: self.task,
             status: self.status(),
         }
     }
@@ -210,6 +223,27 @@ mod tests {
             title: title.to_owned(),
             ..NextActionInput::default()
         }
+    }
+
+    #[test]
+    fn changing_only_the_task_is_a_change_and_the_same_task_is_not() {
+        let mut action = NextAction::create(&input("A"), at(1)).unwrap();
+        let mut changed = action.to_input();
+        let task = TaskId::generate();
+        changed.task = Some(task);
+        assert!(action.revise(&changed, at(2)).unwrap());
+        assert_eq!(action.task, Some(task));
+        assert_eq!(action.updated_at, at(2));
+        assert_eq!(action.to_input().task, Some(task), "the form sees the link");
+
+        // The same content again moves nothing.
+        assert!(!action.revise(&changed, at(3)).unwrap());
+        assert_eq!(action.updated_at, at(2));
+
+        // Clearing it is a change too.
+        changed.task = None;
+        assert!(action.revise(&changed, at(4)).unwrap());
+        assert_eq!(action.task, None);
     }
 
     #[test]

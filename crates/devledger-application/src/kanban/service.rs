@@ -149,6 +149,11 @@ impl KanbanService {
         Ok(self.store.delete_task(id)?)
     }
 
+    /// One task, or `None` if there is no such task.
+    pub fn get_task(&self, id: TaskId) -> ApplicationResult<Option<Task>> {
+        Ok(self.store.get_task(id)?)
+    }
+
     fn column(&self, id: ColumnId) -> ApplicationResult<Column> {
         self.store
             .get_column(id)?

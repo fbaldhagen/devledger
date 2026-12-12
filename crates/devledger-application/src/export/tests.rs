@@ -247,6 +247,7 @@ fn fixture() -> Fixture {
             repository: Some(repository.id),
             journal_entry: Some(first_entry.id),
             decision: Some(new_decision.id),
+            task: None,
             status: ActionStatus::Open,
         },
         at(T0 + 5 * DAY),

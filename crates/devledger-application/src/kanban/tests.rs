@@ -633,3 +633,16 @@ impl KanbanStore for CountingStore {
         self.inner.decision_project(decision)
     }
 }
+
+#[test]
+fn a_single_task_can_be_read_back_or_is_absent() {
+    let w = world();
+    let apollo = project(&w, "Apollo");
+    let board = w.service.board(apollo).unwrap();
+    let task = w
+        .service
+        .add_task(board.columns[0].id, &input("Ship"))
+        .unwrap();
+    assert_eq!(w.service.get_task(task.id).unwrap(), Some(task));
+    assert_eq!(w.service.get_task(TaskId::generate()).unwrap(), None);
+}
