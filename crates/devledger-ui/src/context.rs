@@ -1,6 +1,9 @@
+use std::cell::RefCell;
 use std::future::Future;
+use std::rc::Rc;
 
 use devledger_application::AppServices;
+use devledger_application::ports::SearchTarget;
 
 use crate::bridge::{BackgroundRunner, TaskHandle};
 use crate::components::Banner;
@@ -11,6 +14,20 @@ pub struct UiContext {
     runner: BackgroundRunner,
     services: AppServices,
     banner: Banner,
+    navigate: NavigateSlot,
+}
+
+/// How a link to another item is followed. The window fills it in once its
+/// views exist; until then (and in tests) following a link does nothing.
+#[derive(Clone, Default)]
+struct NavigateSlot(Rc<RefCell<Option<Navigate>>>);
+
+type Navigate = Rc<dyn Fn(SearchTarget)>;
+
+impl std::fmt::Debug for NavigateSlot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NavigateSlot").finish_non_exhaustive()
+    }
 }
 
 impl UiContext {
@@ -20,6 +37,22 @@ impl UiContext {
             runner,
             services,
             banner,
+            navigate: NavigateSlot::default(),
+        }
+    }
+
+    /// Sets how links to projects, repositories, notes and decisions are
+    /// followed (the same jump a search result makes).
+    pub fn set_navigate(&self, navigate: Navigate) {
+        *self.navigate.0.borrow_mut() = Some(navigate);
+    }
+
+    /// Follows a link. Does nothing until [`Self::set_navigate`] has been called.
+    pub fn navigate(&self, target: SearchTarget) {
+        // Clone out first: the jump may call back into code that sets it.
+        let navigate = self.navigate.0.borrow().clone();
+        if let Some(navigate) = navigate {
+            navigate(target);
         }
     }
 

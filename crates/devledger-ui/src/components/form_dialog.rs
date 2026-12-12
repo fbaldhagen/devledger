@@ -4,11 +4,16 @@ use gtk4 as gtk;
 use gtk4::glib;
 use gtk4::prelude::*;
 
+use crate::markdown_view::MarkdownView;
+
 /// The kind of input a form field offers.
 #[derive(Debug, Clone)]
 pub enum FieldKind {
     SingleLine,
     MultiLine,
+    /// A large box for Markdown text with a Preview toggle. It is rendered by
+    /// the same safe renderer as the journal.
+    Markdown,
     /// A drop-down of the given labels. The submitted value is the selected
     /// index (as text), because labels need not be unique.
     Choice(Vec<String>),
@@ -41,6 +46,16 @@ impl FieldSpec {
         Self {
             label,
             kind: FieldKind::MultiLine,
+            initial: initial.into(),
+        }
+    }
+
+    /// A Markdown box: monospace text, a Preview toggle, room to write.
+    #[must_use]
+    pub fn markdown(label: &'static str, initial: impl Into<String>) -> Self {
+        Self {
+            label,
+            kind: FieldKind::Markdown,
             initial: initial.into(),
         }
     }
@@ -147,11 +162,15 @@ pub fn present_form(
     spec: &FormSpec,
     on_submit: impl Fn(Vec<String>, Completion) + 'static,
 ) {
+    let has_markdown = spec
+        .fields
+        .iter()
+        .any(|field| matches!(field.kind, FieldKind::Markdown));
     let window = gtk::Window::builder()
         .title(spec.title)
         .modal(true)
-        .resizable(false)
-        .default_width(440)
+        .resizable(has_markdown)
+        .default_width(if has_markdown { 640 } else { 440 })
         .build();
     window.set_transient_for(parent);
 
@@ -170,19 +189,18 @@ pub fn present_form(
         .build();
     let cancel = gtk::Button::builder().label("Cancel").build();
 
-    let inputs: Rc<Vec<Input>> = Rc::new(
-        spec.fields
-            .iter()
-            .map(|field| append_field(&content, field))
-            .collect(),
-    );
-
     let error = gtk::Label::builder()
         .xalign(0.0)
         .wrap(true)
         .visible(false)
         .css_classes(["error"])
         .build();
+    let inputs: Rc<Vec<Input>> = Rc::new(
+        spec.fields
+            .iter()
+            .map(|field| append_field(&content, field, &error))
+            .collect(),
+    );
     content.append(&error);
 
     let buttons = gtk::Box::builder()
@@ -202,6 +220,9 @@ pub fn present_form(
         move |_| window.close()
     ));
     add_escape_to_close(&window);
+    if has_markdown {
+        add_save_shortcut(&window, &submit);
+    }
 
     let completion = Completion {
         window: window.clone(),
@@ -218,7 +239,7 @@ pub fn present_form(
     window.present();
 }
 
-fn append_field(content: &gtk::Box, field: &FieldSpec) -> Input {
+fn append_field(content: &gtk::Box, field: &FieldSpec, error: &gtk::Label) -> Input {
     if matches!(field.kind, FieldKind::Hint) {
         content.append(
             &gtk::Label::builder()
@@ -230,6 +251,9 @@ fn append_field(content: &gtk::Box, field: &FieldSpec) -> Input {
                 .build(),
         );
         return Input::Hint;
+    }
+    if matches!(field.kind, FieldKind::Markdown) {
+        return append_markdown(content, field, error);
     }
     let label = gtk::Label::builder().label(field.label).xalign(0.0).build();
     content.append(&label);
@@ -245,7 +269,7 @@ fn append_field(content: &gtk::Box, field: &FieldSpec) -> Input {
             content.append(&entry);
             Input::Password(entry)
         }
-        FieldKind::Hint => Input::Hint,
+        FieldKind::Hint | FieldKind::Markdown => Input::Hint,
         FieldKind::SingleLine => {
             let entry = gtk::Entry::builder()
                 .text(field.initial.as_str())
@@ -288,6 +312,94 @@ fn append_field(content: &gtk::Box, field: &FieldSpec) -> Input {
             Input::Choice(drop_down)
         }
     }
+}
+
+/// A Markdown box: a header with the label and a Preview toggle above a stack
+/// of the editor and the rendered text.
+fn append_markdown(content: &gtk::Box, field: &FieldSpec, error: &gtk::Label) -> Input {
+    let view = gtk::TextView::builder()
+        .wrap_mode(gtk::WrapMode::WordChar)
+        .accepts_tab(false)
+        .monospace(true)
+        .top_margin(6)
+        .bottom_margin(6)
+        .left_margin(6)
+        .right_margin(6)
+        .build();
+    view.buffer().set_text(&field.initial);
+    view.update_property(&[gtk::accessible::Property::Label(field.label)]);
+
+    let failed = error.clone();
+    let preview = MarkdownView::new(Rc::new(move |url| {
+        failed.set_text(&format!(
+            "Couldn’t open a web browser. The address is {url}."
+        ));
+        failed.set_visible(true);
+    }));
+    let page = |child: &gtk::Widget| {
+        gtk::ScrolledWindow::builder()
+            .child(child)
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .min_content_height(240)
+            .vexpand(true)
+            .has_frame(true)
+            .build()
+    };
+    let pages = gtk::Stack::builder().vexpand(true).build();
+    pages.add_named(&page(view.upcast_ref()), Some("edit"));
+    pages.add_named(&page(preview.widget().upcast_ref()), Some("preview"));
+
+    let toggle = gtk::ToggleButton::builder()
+        .label("Preview")
+        .tooltip_text("Show how the text will look")
+        .build();
+    let header = gtk::Box::builder().spacing(8).build();
+    header.append(
+        &gtk::Label::builder()
+            .label(field.label)
+            .xalign(0.0)
+            .hexpand(true)
+            .build(),
+    );
+    header.append(&toggle);
+    toggle.connect_toggled({
+        let (view, pages) = (view.clone(), pages.clone());
+        move |toggle| {
+            if toggle.is_active() {
+                let buffer = view.buffer();
+                let text = buffer.text(&buffer.start_iter(), &buffer.end_iter(), false);
+                preview.set_markdown(&text);
+                pages.set_visible_child_name("preview");
+            } else {
+                pages.set_visible_child_name("edit");
+            }
+        }
+    });
+    content.append(&header);
+    content.append(&pages);
+    Input::Area(view)
+}
+
+/// `Ctrl+S` presses the submit button, as in the journal's editor.
+fn add_save_shortcut(window: &gtk::Window, submit: &gtk::Button) {
+    let controller = gtk::ShortcutController::new();
+    let action = gtk::CallbackAction::new(glib::clone!(
+        #[weak]
+        submit,
+        #[upgrade_or]
+        glib::Propagation::Proceed,
+        move |_, _| {
+            if submit.is_sensitive() {
+                submit.emit_clicked();
+            }
+            glib::Propagation::Stop
+        }
+    ));
+    controller.add_shortcut(gtk::Shortcut::new(
+        gtk::ShortcutTrigger::parse_string("<Control>s"),
+        Some(action),
+    ));
+    window.add_controller(controller);
 }
 
 fn add_escape_to_close(window: &gtk::Window) {

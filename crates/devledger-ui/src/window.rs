@@ -160,6 +160,7 @@ pub fn build(
         ctx.banner(),
         &navigator,
     );
+    ctx.set_navigate(Rc::clone(&navigate));
     journal.connect_navigate(Rc::clone(&navigate));
     board.connect_navigate(Rc::clone(&navigate));
     projects.connect_open_board(open_board(&sidebar_slot, &board));

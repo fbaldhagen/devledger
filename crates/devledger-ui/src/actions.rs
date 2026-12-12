@@ -1,10 +1,78 @@
 //! Pure presentation logic for next actions (no widgets).
 
+use std::collections::HashMap;
+
+use devledger_application::ports::SearchTarget;
 use devledger_domain::common::Timestamp;
-use devledger_domain::next_actions::{ActionStatus, NextAction};
+use devledger_domain::next_actions::{ActionStatus, NextAction, NextActionInput};
+use devledger_domain::projects::ProjectId;
 use devledger_domain::repositories::RepositoryId;
 
+use crate::board::{CardLink, LinkNames};
 use crate::text::count;
+
+/// The tallest the actions panel grows inside a journal entry or a decision
+/// before it scrolls (it was 220; slice 29 doubled it).
+pub const COMPACT_MAX_HEIGHT: i32 = 440;
+
+/// The names behind an action's links. A name that could not be read is
+/// simply missing (the link then shows a plain word).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Names {
+    pub projects: HashMap<ProjectId, String>,
+    pub links: LinkNames,
+}
+
+/// The links an action shows, in a fixed order: project, repository, note,
+/// decision. Each says where it goes.
+#[must_use]
+pub fn action_links(action: &NextAction, names: &Names) -> Vec<CardLink> {
+    let mut links = Vec::new();
+    if let Some(id) = action.project {
+        let label = names
+            .projects
+            .get(&id)
+            .map_or_else(|| "Project".to_owned(), |name| format!("Project · {name}"));
+        links.push(CardLink {
+            label,
+            target: SearchTarget::Project(id),
+        });
+    }
+    if let Some(id) = action.repository {
+        let label = names.links.repositories.get(&id).map_or_else(
+            || "Repository".to_owned(),
+            |name| format!("Repository · {name}"),
+        );
+        links.push(CardLink {
+            label,
+            target: SearchTarget::Repository(id),
+        });
+    }
+    if let Some(id) = action.journal_entry {
+        let label = names
+            .links
+            .entries
+            .get(&id)
+            .map_or_else(|| "Note".to_owned(), |title| format!("Note · {title}"));
+        links.push(CardLink {
+            label,
+            target: SearchTarget::JournalEntry(id),
+        });
+    }
+    if let Some(id) = action.decision {
+        let label = names
+            .links
+            .decisions
+            .get(&id)
+            .cloned()
+            .unwrap_or_else(|| "Decision".to_owned());
+        links.push(CardLink {
+            label,
+            target: SearchTarget::Decision(id),
+        });
+    }
+    links
+}
 
 /// What a row shows, precomputed so row building needs no state.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -12,13 +80,40 @@ pub struct ActionRow {
     pub title: String,
     /// Second line: first line of the description, then when it happened.
     pub detail: String,
+    /// Third line: where the action points (repository, note, decision), or
+    /// empty. The project is left out: a list is already about one place.
+    pub links: String,
     pub done: bool,
+}
+
+/// A line without the Markdown that only shapes it: leading `#`, `>`, bullet
+/// and number markers. (A description is Markdown; a list row shows it as
+/// plain words.)
+fn without_markers(line: &str) -> &str {
+    let mut rest = line.trim_start_matches(['#', '>', ' ', '\t']);
+    loop {
+        let before = rest;
+        for bullet in ["- ", "* ", "+ "] {
+            if let Some(stripped) = rest.strip_prefix(bullet) {
+                rest = stripped.trim_start();
+            }
+        }
+        let digits = rest.chars().take_while(char::is_ascii_digit).count();
+        if digits > 0 && digits <= 3 {
+            if let Some(stripped) = rest[digits..].strip_prefix(". ") {
+                rest = stripped.trim_start();
+            }
+        }
+        if rest == before {
+            return rest.trim();
+        }
+    }
 }
 
 /// The first line of a description, shortened for a list row.
 pub(crate) fn first_line(text: &str) -> String {
     const LIMIT: usize = 90;
-    let line = text.lines().map(str::trim).find(|l| !l.is_empty());
+    let line = text.lines().map(without_markers).find(|l| !l.is_empty());
     match line {
         None => String::new(),
         Some(line) if line.chars().count() <= LIMIT => line.to_owned(),
@@ -30,7 +125,7 @@ pub(crate) fn first_line(text: &str) -> String {
 }
 
 #[must_use]
-pub fn row(action: &NextAction, time: &dyn Fn(Timestamp) -> String) -> ActionRow {
+pub fn row(action: &NextAction, names: &Names, time: &dyn Fn(Timestamp) -> String) -> ActionRow {
     let when = match action.completed_at {
         Some(done) => format!("Done {}", time(done)),
         None => format!("Added {}", time(action.created_at)),
@@ -41,11 +136,91 @@ pub fn row(action: &NextAction, time: &dyn Fn(Timestamp) -> String) -> ActionRow
     } else {
         format!("{described} · {when}")
     };
+    let links: Vec<String> = action_links(action, names)
+        .into_iter()
+        .filter(|link| !matches!(link.target, SearchTarget::Project(_)))
+        .map(|link| link.label)
+        .collect();
     ActionRow {
         title: action.title.to_string(),
         detail,
+        links: links.join(" | "),
         done: action.status() == ActionStatus::Done,
     }
+}
+
+/// The lines under the title in the reader: whether it is done, and when it
+/// was added and last changed (the change only when it differs).
+#[must_use]
+pub fn reader_lines(action: &NextAction, time: &dyn Fn(Timestamp) -> String) -> Vec<String> {
+    let mut lines = Vec::new();
+    lines.push(match action.completed_at {
+        Some(done) => format!("Done {}", time(done)),
+        None => "Open".to_owned(),
+    });
+    lines.push(format!("Added {}", time(action.created_at)));
+    if action.updated_at != action.created_at {
+        lines.push(format!("Changed {}", time(action.updated_at)));
+    }
+    lines
+}
+
+/// What the reader's description area shows: the text, or a quiet line when
+/// there is none.
+#[must_use]
+pub fn description_or_hint(description: &str) -> (&str, bool) {
+    if description.trim().is_empty() {
+        ("No details yet. Use Edit to add some.", false)
+    } else {
+        (description, true)
+    }
+}
+
+/// The word on the button that flips an action's state.
+#[must_use]
+pub fn toggle_label(status: ActionStatus) -> &'static str {
+    match status {
+        ActionStatus::Open => "Mark as Done",
+        ActionStatus::Done => "Reopen",
+    }
+}
+
+/// What the editor says about the repository.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RepositoryEdit {
+    /// The editor did not offer the choice: leave the link as it is.
+    Keep,
+    /// The editor offered it and this is the answer (`None` = no repository).
+    Set(Option<RepositoryId>),
+}
+
+/// `base` with what the editor holds. The links the editor does not offer
+/// (project, note, decision) and the status stay as they were; the
+/// repository changes only when the editor offered the choice.
+#[must_use]
+pub fn apply_edit(
+    base: &NextActionInput,
+    title: &str,
+    description: &str,
+    repository: RepositoryEdit,
+) -> NextActionInput {
+    let mut input = base.clone();
+    title.clone_into(&mut input.title);
+    description.clone_into(&mut input.description);
+    if let RepositoryEdit::Set(repository) = repository {
+        input.repository = repository;
+    }
+    input
+}
+
+/// After a reload, the reader stays on `open` only while that action still
+/// exists; otherwise the list shows again.
+#[must_use]
+pub fn reader_survives(
+    open: Option<devledger_domain::next_actions::NextActionId>,
+    actions: &[NextAction],
+) -> bool {
+    open.is_some_and(|id| actions.iter().any(|a| a.id == id))
 }
 
 /// Which actions to show: everything, or only what is still open.
@@ -183,7 +358,11 @@ mod tests {
 
     #[test]
     fn an_open_row_says_when_it_was_added() {
-        let r = row(&make("Ship", "", ActionStatus::Open), &time);
+        let r = row(
+            &make("Ship", "", ActionStatus::Open),
+            &Names::default(),
+            &time,
+        );
         assert_eq!(r.title, "Ship");
         assert_eq!(r.detail, "Added @5");
         assert!(!r.done);
@@ -191,7 +370,11 @@ mod tests {
 
     #[test]
     fn a_done_row_says_when_it_was_finished() {
-        let r = row(&make("Ship", "", ActionStatus::Done), &time);
+        let r = row(
+            &make("Ship", "", ActionStatus::Done),
+            &Names::default(),
+            &time,
+        );
         assert_eq!(r.detail, "Done @5");
         assert!(r.done);
     }
@@ -200,6 +383,7 @@ mod tests {
     fn the_description_contributes_only_its_first_line() {
         let r = row(
             &make("Ship", "\n  first line \nsecond", ActionStatus::Open),
+            &Names::default(),
             &time,
         );
         assert_eq!(r.detail, "first line · Added @5");
@@ -207,10 +391,18 @@ mod tests {
 
     #[test]
     fn a_long_first_line_is_shortened() {
-        let r = row(&make("Ship", &"é".repeat(200), ActionStatus::Open), &time);
+        let r = row(
+            &make("Ship", &"é".repeat(200), ActionStatus::Open),
+            &Names::default(),
+            &time,
+        );
         assert!(r.detail.starts_with(&"é".repeat(90)));
         assert!(r.detail.contains("… · Added"), "{}", r.detail);
-        let exact = row(&make("Ship", &"é".repeat(90), ActionStatus::Open), &time);
+        let exact = row(
+            &make("Ship", &"é".repeat(90), ActionStatus::Open),
+            &Names::default(),
+            &time,
+        );
         assert!(!exact.detail.contains('…'));
     }
 
@@ -311,5 +503,183 @@ mod tests {
             choices.chosen(" 1 ").is_some(),
             "surrounding spaces are fine"
         );
+    }
+
+    fn linked(input: NextActionInput) -> NextAction {
+        NextAction::create(
+            &NextActionInput {
+                title: "Link".to_owned(),
+                ..input
+            },
+            at(5),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn the_first_line_shows_words_not_markdown_markers() {
+        for (source, shown) in [
+            ("## Plan", "Plan"),
+            ("> quoted", "quoted"),
+            ("- item", "item"),
+            ("* item", "item"),
+            ("12. step", "step"),
+            ("- 1. nested", "nested"),
+            ("\n\n  ### Deep heading  ", "Deep heading"),
+            ("plain 2. text", "plain 2. text"),
+            ("123. last short number", "last short number"),
+            ("2026. a year, not a list", "2026. a year, not a list"),
+            ("1.5 is a number", "1.5 is a number"),
+            ("-dash without space", "-dash without space"),
+        ] {
+            assert_eq!(first_line(source), shown, "{source:?}");
+        }
+        assert_eq!(first_line("###"), "", "only markers means no line");
+        assert_eq!(first_line("- \n## \nreal"), "real");
+    }
+
+    #[test]
+    fn links_come_in_a_fixed_order_with_their_names() {
+        let (project, repo, entry, adr) = (
+            ProjectId::generate(),
+            RepositoryId::generate(),
+            devledger_domain::journal::JournalEntryId::generate(),
+            devledger_domain::decisions::DecisionId::generate(),
+        );
+        let action = linked(NextActionInput {
+            project: Some(project),
+            repository: Some(repo),
+            journal_entry: Some(entry),
+            decision: Some(adr),
+            ..NextActionInput::default()
+        });
+        let mut names = Names::default();
+        names.projects.insert(project, "Ledger".to_owned());
+        names.links.repositories.insert(repo, "api".to_owned());
+        names.links.entries.insert(entry, "Why SQLite".to_owned());
+        names
+            .links
+            .decisions
+            .insert(adr, "ADR 3 · Use SQLite".to_owned());
+        let links = action_links(&action, &names);
+        let labels: Vec<_> = links.iter().map(|l| l.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            [
+                "Project · Ledger",
+                "Repository · api",
+                "Note · Why SQLite",
+                "ADR 3 · Use SQLite"
+            ]
+        );
+        assert_eq!(links[0].target, SearchTarget::Project(project));
+        assert_eq!(links[1].target, SearchTarget::Repository(repo));
+        assert_eq!(links[2].target, SearchTarget::JournalEntry(entry));
+        assert_eq!(links[3].target, SearchTarget::Decision(adr));
+    }
+
+    #[test]
+    fn a_link_whose_name_is_unknown_still_shows_with_a_plain_word() {
+        let action = linked(NextActionInput {
+            project: Some(ProjectId::generate()),
+            repository: Some(RepositoryId::generate()),
+            journal_entry: Some(devledger_domain::journal::JournalEntryId::generate()),
+            decision: Some(devledger_domain::decisions::DecisionId::generate()),
+            ..NextActionInput::default()
+        });
+        let links = action_links(&action, &Names::default());
+        let labels: Vec<_> = links.iter().map(|l| l.label.as_str()).collect();
+        assert_eq!(labels, ["Project", "Repository", "Note", "Decision"]);
+        assert!(action_links(&linked(NextActionInput::default()), &Names::default()).is_empty());
+    }
+
+    #[test]
+    fn a_row_names_its_links_but_not_its_project() {
+        let (project, repo) = (ProjectId::generate(), RepositoryId::generate());
+        let action = linked(NextActionInput {
+            project: Some(project),
+            repository: Some(repo),
+            ..NextActionInput::default()
+        });
+        let mut names = Names::default();
+        names.projects.insert(project, "Ledger".to_owned());
+        names.links.repositories.insert(repo, "api".to_owned());
+        let r = row(&action, &names, &time);
+        assert_eq!(r.links, "Repository · api");
+        let only_project = linked(NextActionInput {
+            project: Some(project),
+            ..NextActionInput::default()
+        });
+        assert_eq!(row(&only_project, &names, &time).links, "");
+    }
+
+    #[test]
+    fn the_reader_says_what_state_it_is_in_and_when() {
+        let open = make("a", "", ActionStatus::Open);
+        assert_eq!(reader_lines(&open, &time), ["Open", "Added @5"]);
+        let done = make("a", "", ActionStatus::Done);
+        assert_eq!(reader_lines(&done, &time)[0], "Done @5");
+        let mut changed = make("a", "", ActionStatus::Open);
+        changed.updated_at = at(9);
+        assert_eq!(
+            reader_lines(&changed, &time),
+            ["Open", "Added @5", "Changed @9"]
+        );
+    }
+
+    #[test]
+    fn no_details_shows_a_hint_and_real_details_show_themselves() {
+        assert_eq!(
+            description_or_hint("  \n "),
+            ("No details yet. Use Edit to add some.", false)
+        );
+        assert_eq!(description_or_hint("## Do it"), ("## Do it", true));
+    }
+
+    #[test]
+    fn the_toggle_says_what_it_will_do() {
+        assert_eq!(toggle_label(ActionStatus::Open), "Mark as Done");
+        assert_eq!(toggle_label(ActionStatus::Done), "Reopen");
+    }
+
+    #[test]
+    fn an_edit_changes_text_and_only_changes_the_repository_when_offered() {
+        let (project, repo, other) = (
+            ProjectId::generate(),
+            RepositoryId::generate(),
+            RepositoryId::generate(),
+        );
+        let base = NextActionInput {
+            title: "old".to_owned(),
+            description: "old text".to_owned(),
+            project: Some(project),
+            repository: Some(repo),
+            status: ActionStatus::Done,
+            ..NextActionInput::default()
+        };
+        let not_offered = apply_edit(&base, "new", "new text", RepositoryEdit::Keep);
+        assert_eq!(not_offered.title, "new");
+        assert_eq!(not_offered.description, "new text");
+        assert_eq!(not_offered.repository, Some(repo), "kept when not offered");
+        assert_eq!(not_offered.project, Some(project));
+        assert_eq!(not_offered.status, ActionStatus::Done);
+        assert_eq!(
+            apply_edit(&base, "t", "", RepositoryEdit::Set(Some(other))).repository,
+            Some(other)
+        );
+        assert_eq!(
+            apply_edit(&base, "t", "", RepositoryEdit::Set(None)).repository,
+            None,
+            "choosing no repository clears it"
+        );
+    }
+
+    #[test]
+    fn the_reader_stays_only_while_its_action_exists() {
+        let a = make("a", "", ActionStatus::Open);
+        let b = make("b", "", ActionStatus::Open);
+        assert!(reader_survives(Some(a.id), &[a.clone(), b.clone()]));
+        assert!(!reader_survives(Some(a.id), &[b]));
+        assert!(!reader_survives(None, &[a]));
     }
 }

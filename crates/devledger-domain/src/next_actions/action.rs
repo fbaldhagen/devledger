@@ -49,7 +49,7 @@ impl FromStr for ActionStatus {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct NextActionInput {
     pub title: String,
-    /// Plain text; may be empty.
+    /// Markdown source; may be empty.
     pub description: String,
     pub project: Option<ProjectId>,
     pub repository: Option<RepositoryId>,
@@ -67,7 +67,9 @@ pub struct NextActionInput {
 pub struct NextAction {
     pub id: NextActionId,
     pub title: ActionTitle,
-    /// Plain text. Never interpreted as Markdown or markup.
+    /// Markdown source. Never interpreted here; the UI renders it safely
+    /// (see ADR 0031). Text saved before slice 29 was plain text, which
+    /// reads the same as Markdown for ordinary sentences.
     pub description: String,
     pub project: Option<ProjectId>,
     pub repository: Option<RepositoryId>,
