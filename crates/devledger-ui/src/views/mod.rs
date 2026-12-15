@@ -19,6 +19,7 @@ pub use journal::JournalView;
 use next_actions::{NextActionsPanel, PanelContext, compact};
 pub use overview::OverviewView;
 use project_overview::ProjectOverviewPanel;
+pub use project_overview::{Create, CreateFn};
 pub use projects::ProjectsView;
 pub use repositories::RepositoriesView;
 pub use settings::SettingsView;

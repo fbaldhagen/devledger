@@ -170,11 +170,63 @@ pub fn entry_title(entries: &[(JournalEntryId, String)], id: JournalEntryId) -> 
         .map_or_else(|| "(no longer available)".to_owned(), |(_, t)| t.clone())
 }
 
+/// Which project a new decision's editor starts on, as an index into
+/// `projects` (a decision always has one, so there is no "none"): the one that
+/// was asked for (a button on that project's page), else the one the list is
+/// filtered to, else the first.
+#[must_use]
+pub fn starting_project(
+    projects: &[(ProjectId, String)],
+    asked_for: Option<ProjectId>,
+    filtered_to: Option<ProjectId>,
+) -> usize {
+    [asked_for, filtered_to]
+        .into_iter()
+        .flatten()
+        .find_map(|wanted| projects.iter().position(|(id, _)| *id == wanted))
+        .unwrap_or(0)
+}
+
 #[cfg(test)]
 mod tests {
     use devledger_domain::decisions::{DecisionInput, DecisionNumber};
 
     use super::*;
+
+    fn named(names: &[&str]) -> Vec<(ProjectId, String)> {
+        names
+            .iter()
+            .map(|n| (ProjectId::generate(), (*n).to_owned()))
+            .collect()
+    }
+
+    #[test]
+    fn a_new_decision_starts_on_the_project_asked_for() {
+        let projects = named(&["A", "B", "C"]);
+        let (b, c) = (projects[1].0, projects[2].0);
+        assert_eq!(starting_project(&projects, Some(b), None), 1);
+        // The ask wins over the list's filter.
+        assert_eq!(starting_project(&projects, Some(b), Some(c)), 1);
+    }
+
+    #[test]
+    fn without_an_ask_the_filter_decides_and_then_the_first_project() {
+        let projects = named(&["A", "B", "C"]);
+        assert_eq!(starting_project(&projects, None, Some(projects[2].0)), 2);
+        assert_eq!(starting_project(&projects, None, None), 0);
+    }
+
+    #[test]
+    fn a_project_that_is_not_in_the_list_does_not_hide_the_next_choice() {
+        let projects = named(&["A", "B"]);
+        let gone = ProjectId::generate();
+        assert_eq!(
+            starting_project(&projects, Some(gone), Some(projects[1].0)),
+            1
+        );
+        assert_eq!(starting_project(&projects, Some(gone), None), 0);
+        assert_eq!(starting_project(&[], Some(gone), None), 0);
+    }
 
     fn time(value: Timestamp) -> String {
         format!("t{}", value.unix_millis())

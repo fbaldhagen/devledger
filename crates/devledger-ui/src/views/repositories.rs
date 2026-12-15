@@ -1103,6 +1103,30 @@ impl StatusBlock {
 }
 
 /// Widgets of the right-hand detail pane.
+/// The two buttons under a repository's title: pin and open on GitHub (hidden
+/// until a repository with a page is shown).
+fn header_buttons() -> (gtk::Button, gtk::Button) {
+    let pin = gtk::Button::builder()
+        .label("Pin")
+        .halign(gtk::Align::Start)
+        .tooltip_text("Keep this repository at the top of the list")
+        .build();
+    let github = gtk::Button::builder()
+        .label("Open on GitHub")
+        .halign(gtk::Align::Start)
+        .tooltip_text("Open this repository's page in your web browser")
+        .visible(false)
+        .build();
+    (pin, github)
+}
+
+fn button_row(first: &gtk::Button, second: &gtk::Button) -> gtk::Box {
+    let row = gtk::Box::builder().spacing(8).build();
+    row.append(first);
+    row.append(second);
+    row
+}
+
 struct DetailPane {
     root: gtk::Stack,
     title: gtk::Label,
@@ -1138,12 +1162,7 @@ impl DetailPane {
             .css_classes(["dl-meta"])
             .build();
 
-        let github_link = gtk::Button::builder()
-            .label("Open on GitHub")
-            .halign(gtk::Align::Start)
-            .tooltip_text("Open this repository's page in your web browser")
-            .visible(false)
-            .build();
+        let (pin_button, github_link) = header_buttons();
         let add_checkout_button = gtk::Button::with_label("Add Checkout…");
         let refresh_button = gtk::Button::builder()
             .label("Refresh Status")
@@ -1177,7 +1196,7 @@ impl DetailPane {
         header.append(&title);
         header.append(&description);
         header.append(&remote);
-        header.append(&github_link);
+        header.append(&button_row(&pin_button, &github_link));
         let body = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .spacing(16)
@@ -1247,7 +1266,12 @@ impl FilterControls {
                 .build(),
             scope: make(
                 "Show repositories by where they live",
-                &["All repositories", "With a local checkout", "Remote only"],
+                &[
+                    "All repositories",
+                    "With a local checkout",
+                    "Remote only",
+                    "Pinned",
+                ],
             ),
             owner: make(
                 "Filter by owner",

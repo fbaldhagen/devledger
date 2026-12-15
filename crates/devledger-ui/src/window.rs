@@ -3,6 +3,7 @@ use std::rc::Rc;
 
 use devledger_application::AppServices;
 use devledger_application::ports::SearchTarget;
+use devledger_domain::decisions::DecisionInput;
 use devledger_domain::journal::{EntryInput, JournalEntryId};
 use devledger_domain::projects::ProjectId;
 use devledger_domain::repositories::LocalCheckoutId;
@@ -20,8 +21,8 @@ use crate::remote::RemoteRefreshController;
 use crate::scan::ScanController;
 use crate::search_palette;
 use crate::views::{
-    BoardView, DecisionsView, JournalView, OverviewView, ProjectsView, RepositoriesView,
-    SettingsView,
+    BoardView, Create, CreateFn, DecisionsView, JournalView, OverviewView, ProjectsView,
+    RepositoriesView, SettingsView,
 };
 
 const DEFAULT_WINDOW_SIZE: (i32, i32) = (1400, 820);
@@ -170,6 +171,12 @@ pub fn build(
         Rc::clone(&navigate_to_entry(&navigate)),
         new_note_from_explorer(&sidebar_slot, &journal, ctx.banner()),
     );
+    projects.connect_create(start_from_project(
+        &sidebar_slot,
+        &journal,
+        &decisions,
+        ctx.banner(),
+    ));
     register_actions(app, &window, &sidebar, &enter_section, &ctx, &navigate);
     register_history_actions(app, &window, &navigator, &replay);
     select_section(&sidebar, START_SECTION);
@@ -306,6 +313,47 @@ fn new_note_from_explorer(
         }
         if let Some(sidebar) = sidebar_slot.borrow().as_ref() {
             select_section(sidebar, Section::Journal);
+        }
+    })
+}
+
+/// A button on a project's page asked for a new note or decision about it: the
+/// editor opens with the project chosen and the section is shown. Refused, with
+/// a banner, while another entry or decision is being edited.
+fn start_from_project(
+    sidebar_slot: &Rc<RefCell<Option<gtk::ListBox>>>,
+    journal: &Rc<JournalView>,
+    decisions: &Rc<DecisionsView>,
+    banner: &Banner,
+) -> CreateFn {
+    let sidebar_slot = Rc::clone(sidebar_slot);
+    let (journal, decisions) = (Rc::clone(journal), Rc::clone(decisions));
+    let banner = banner.clone();
+    Rc::new(move |project, what| {
+        let (started, section) = match what {
+            Create::Note => (
+                journal.start_note(EntryInput {
+                    project: Some(project),
+                    ..EntryInput::default()
+                }),
+                Section::Journal,
+            ),
+            Create::Decision => (
+                decisions.start_decision(DecisionInput {
+                    project: Some(project),
+                    ..DecisionInput::default()
+                }),
+                Section::Decisions,
+            ),
+            // The project page handles this one itself.
+            Create::LinkRepository => return,
+        };
+        if !started {
+            banner.show_info("Finish or cancel what you are editing, then try again.");
+            return;
+        }
+        if let Some(sidebar) = sidebar_slot.borrow().as_ref() {
+            select_section(sidebar, section);
         }
     })
 }

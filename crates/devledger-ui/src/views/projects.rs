@@ -12,7 +12,8 @@ use gtk4::prelude::*;
 
 use super::overview::{Navigate, OpenCheckout};
 use super::{
-    NextActionsPanel, PanelContext, ProjectOverviewPanel, clear_list, parent_window, remote_summary,
+    Create, CreateFn, NextActionsPanel, PanelContext, ProjectOverviewPanel, clear_list,
+    parent_window, remote_summary,
 };
 use crate::components::Card;
 use crate::components::{
@@ -109,6 +110,30 @@ impl ProjectsView {
     /// Lets the project overview open notes, decisions and checkouts.
     pub fn connect_overview(&self, navigate: Navigate, open_checkout: OpenCheckout) {
         self.inner.pane.overview.connect(navigate, open_checkout);
+    }
+
+    /// Lets the cards on the project page start things. *Link Repository* is
+    /// the project page's own flow; a note or a decision goes to `start`,
+    /// which the window supplies.
+    pub fn connect_create(&self, start: CreateFn) {
+        let inner = Rc::clone(&self.inner);
+        self.inner
+            .pane
+            .overview
+            .connect_create(Rc::new(move |project, what| match what {
+                Create::LinkRepository => {
+                    // Only for the project whose page this is.
+                    let shown = inner
+                        .current
+                        .borrow()
+                        .as_ref()
+                        .is_some_and(|d| d.project.id == project);
+                    if shown {
+                        inner.link_repository();
+                    }
+                }
+                Create::Note | Create::Decision => start(project, what),
+            }));
     }
 
     /// Lets the project detail open the project's board.
