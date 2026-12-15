@@ -130,6 +130,9 @@ struct Inner {
     related: RefCell<Vec<JournalEntryId>>,
     filter: Cell<Filter>,
     selected: Cell<Option<DecisionId>>,
+    /// A new decision asked for from elsewhere; the editor opens with it as
+    /// soon as the lists it needs have been read.
+    pending_new: RefCell<Option<DecisionInput>>,
     session: RefCell<Option<Session>>,
     /// Set while code, not the person, changes a control.
     updating: Cell<bool>,
@@ -473,6 +476,7 @@ impl DecisionsView {
             related: RefCell::new(Vec::new()),
             filter: Cell::new(Filter::default()),
             selected: Cell::new(None),
+            pending_new: RefCell::new(None),
             session: RefCell::new(None),
             updating: Cell::new(false),
             generation: Cell::new(0),
@@ -490,6 +494,13 @@ impl DecisionsView {
     /// that entering the section never discards what was typed.
     pub fn reload(&self) {
         self.inner.reload();
+    }
+
+    /// Opens the editor on a new decision that starts with `prefill` (the
+    /// project, say), once the lists it needs are read. Returns `false`,
+    /// changing nothing, while another decision is being edited.
+    pub fn start_decision(&self, prefill: DecisionInput) -> bool {
+        self.inner.start_decision(prefill)
     }
 
     /// Selects a decision for a search result. Returns `false`, changing
@@ -510,7 +521,7 @@ impl DecisionsView {
         });
         this.new_button.connect_clicked({
             let this = Rc::clone(this);
-            move |_| this.begin_edit(None)
+            move |_| this.begin_edit(None, None)
         });
         for dropdown in [&this.project_filter, &this.status_filter] {
             dropdown.connect_selected_notify({
@@ -523,7 +534,7 @@ impl DecisionsView {
             move |_| {
                 let decision = this.selected.get().and_then(|id| this.find(id));
                 if let Some(decision) = decision {
-                    this.begin_edit(Some(&decision));
+                    this.begin_edit(Some(&decision), None);
                 }
             }
         });
@@ -696,7 +707,11 @@ impl Inner {
                 }
                 match result {
                     Ok(loaded) => this.apply_loaded(loaded),
-                    Err(error) => this.list.show_error(&user_message(&error)),
+                    Err(error) => {
+                        // Do not open an editor later, out of the blue.
+                        this.pending_new.borrow_mut().take();
+                        this.list.show_error(&user_message(&error));
+                    }
                 }
             },
         );
@@ -709,6 +724,10 @@ impl Inner {
         *self.entries.borrow_mut() = loaded.entries;
         self.refresh_project_filter();
         self.render_list();
+        let prefill = self.pending_new.borrow_mut().take();
+        if let Some(prefill) = prefill {
+            self.begin_edit(None, Some(&prefill));
+        }
     }
 
     /// Rebuilds the project filter, keeping the chosen project if it exists.
@@ -985,7 +1004,19 @@ impl Inner {
         input
     }
 
-    fn begin_edit(self: &Rc<Self>, decision: Option<&Decision>) {
+    /// Writes a new decision that starts with `prefill`. The editor needs the
+    /// project and repository lists, which a load reads, so it opens when
+    /// that load arrives (the same pattern as the Journal's, P43).
+    fn start_decision(self: &Rc<Self>, prefill: DecisionInput) -> bool {
+        if self.editing() {
+            return false;
+        }
+        *self.pending_new.borrow_mut() = Some(prefill);
+        self.reload();
+        true
+    }
+
+    fn begin_edit(self: &Rc<Self>, decision: Option<&Decision>, prefill: Option<&DecisionInput>) {
         if decision.is_none() && self.projects.borrow().is_empty() {
             self.ctx
                 .banner()
@@ -993,7 +1024,10 @@ impl Inner {
             return;
         }
         let editor = &self.editor;
-        let input = decision.map(Decision::to_input).unwrap_or_default();
+        let input = decision
+            .map(Decision::to_input)
+            .or_else(|| prefill.cloned())
+            .unwrap_or_default();
         self.updating.set(true);
         editor.title.set_text(&input.title);
         for section in &editor.sections {
@@ -1017,10 +1051,11 @@ impl Inner {
             .map(|(_, name)| name.clone())
             .collect();
         set_options(&editor.project, &project_names);
-        let project = input.project.or(self.filter.get().project);
-        let project_index = project
-            .and_then(|id| self.projects.borrow().iter().position(|(p, _)| *p == id))
-            .unwrap_or(0);
+        let project_index = decisions::starting_project(
+            &self.projects.borrow(),
+            input.project,
+            self.filter.get().project,
+        );
         editor
             .project
             .set_selected(u32::try_from(project_index).unwrap_or(0));

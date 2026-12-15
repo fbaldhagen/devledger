@@ -31,6 +31,21 @@ use crate::overview::{
     self, ProjectSection, UPSTREAM_NOTE, project_empty_text, project_follow_ups_more,
 };
 
+/// What a button on one of the project's cards asks for. Each one starts with
+/// the project already chosen (ADR 0033).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Create {
+    /// Link an existing repository to the project.
+    LinkRepository,
+    /// Write a journal entry about the project.
+    Note,
+    /// Record a decision for the project.
+    Decision,
+}
+
+/// Starts `Create` for a project (the projects view and the window supply it).
+pub type CreateFn = Rc<dyn Fn(ProjectId, Create)>;
+
 /// What has arrived so far for the project on show.
 struct Data {
     stored: StoredOverview,
@@ -54,6 +69,7 @@ struct Inner {
     data: RefCell<Option<Data>>,
     navigate: RefCell<Option<Navigate>>,
     open_checkout: RefCell<Option<OpenCheckout>>,
+    create: RefCell<Option<CreateFn>>,
 }
 
 impl ProjectOverviewPanel {
@@ -72,6 +88,7 @@ impl ProjectOverviewPanel {
                 data: RefCell::new(None),
                 navigate: RefCell::new(None),
                 open_checkout: RefCell::new(None),
+                create: RefCell::new(None),
             }),
         }
     }
@@ -84,6 +101,14 @@ impl ProjectOverviewPanel {
     pub fn connect(&self, navigate: Navigate, open_checkout: OpenCheckout) {
         *self.inner.navigate.borrow_mut() = Some(navigate);
         *self.inner.open_checkout.borrow_mut() = Some(open_checkout);
+    }
+
+    /// Lets the cards' buttons start a new note, decision or repository link.
+    /// Without it the cards show no buttons.
+    pub fn connect_create(&self, create: CreateFn) {
+        *self.inner.create.borrow_mut() = Some(create);
+        // Draw again so cards already on screen get their buttons.
+        self.inner.render();
     }
 
     /// Shows `project`'s overview and reads its checkouts again. Whatever was
@@ -232,7 +257,9 @@ impl Inner {
         top.append(&left(&overview::project_summary(stored), &["dl-meta"]));
         self.root.append(&top);
 
-        self.root.append(self.local_section(data, &time).widget());
+        let local = self.local_section(data, &time);
+        self.add_create(&local, "Link Repository…", Create::LinkRepository);
+        self.root.append(local.widget());
 
         let follow_ups = overview::follow_up_rows(stored, &time);
         self.root.append(
@@ -246,29 +273,39 @@ impl Inner {
             )
             .widget(),
         );
-        self.root.append(
-            items_section(
-                "Recent notes",
-                "Stored here · entries naming this project or one of its repositories",
-                &plain(overview::recent_note_rows(stored, &time)),
-                |_| None,
-                project_empty_text(ProjectSection::Notes),
-                navigate.as_ref(),
-            )
-            .widget(),
+        let notes = items_section(
+            "Recent notes",
+            "Stored here · entries naming this project or one of its repositories",
+            &plain(overview::recent_note_rows(stored, &time)),
+            |_| None,
+            project_empty_text(ProjectSection::Notes),
+            navigate.as_ref(),
         );
-        self.root.append(
-            items_section(
-                "Recent decisions",
-                "Stored here",
-                &plain(overview::recent_decision_rows(stored, &time)),
-                |_| None,
-                project_empty_text(ProjectSection::Decisions),
-                navigate.as_ref(),
-            )
-            .widget(),
+        self.add_create(&notes, "New Note…", Create::Note);
+        self.root.append(notes.widget());
+        let decisions = items_section(
+            "Recent decisions",
+            "Stored here",
+            &plain(overview::recent_decision_rows(stored, &time)),
+            |_| None,
+            project_empty_text(ProjectSection::Decisions),
+            navigate.as_ref(),
         );
+        self.add_create(&decisions, "New Decision…", Create::Decision);
+        self.root.append(decisions.widget());
         self.root.append(self.commits_section(data, &time).widget());
+    }
+
+    /// Puts a button in the card's header that starts `what` for the project
+    /// on show. No button without a hook to start it, or without a project.
+    fn add_create(&self, card: &Card, label: &str, what: Create) {
+        let (Some(create), Some(project)) = (self.create.borrow().clone(), self.project.get())
+        else {
+            return;
+        };
+        let button = gtk::Button::with_label(label);
+        button.connect_clicked(move |_| create(project, what));
+        card.add_action(&button);
     }
 
     fn local_section(&self, data: &Data, time: &dyn Fn(Timestamp) -> String) -> Card {
