@@ -420,3 +420,127 @@ fn a_version_three_database_upgrades_and_keeps_its_repositories() {
         SyncOutcome::Never
     );
 }
+
+// ------------------------------------------------------------------- pins
+
+#[test]
+fn a_pin_is_stored_and_cleared_without_touching_anything_else() {
+    let store = store();
+    let repo = repo("a", "1");
+    store.insert_repository(&repo).unwrap();
+    assert_eq!(
+        store.get_repository(repo.id).unwrap().unwrap().pinned_at,
+        None
+    );
+
+    store.set_repository_pinned(repo.id, Some(ts(777))).unwrap();
+    let pinned = store.get_repository(repo.id).unwrap().unwrap();
+    assert_eq!(pinned.pinned_at, Some(ts(777)));
+    assert_eq!(pinned.updated_at, repo.updated_at, "pinning is not an edit");
+    assert_eq!(
+        Repository {
+            pinned_at: None,
+            ..pinned
+        },
+        repo,
+        "nothing else changed"
+    );
+
+    store.set_repository_pinned(repo.id, None).unwrap();
+    assert_eq!(store.get_repository(repo.id).unwrap().unwrap(), repo);
+}
+
+#[test]
+fn pinning_a_repository_that_does_not_exist_is_not_found() {
+    let result = store().set_repository_pinned(repo("ghost", "9").id, Some(ts(1)));
+    assert!(matches!(result, Err(StoreError::NotFound { .. })));
+}
+
+#[test]
+fn writing_back_a_repository_read_before_it_was_pinned_keeps_the_pin() {
+    let store = store();
+    let repo = repo("a", "1");
+    store.insert_repository(&repo).unwrap();
+    // Read first (unpinned), pinned in between, then written back.
+    let stale = store.get_repository(repo.id).unwrap().unwrap();
+    store.set_repository_pinned(repo.id, Some(ts(5))).unwrap();
+    store.update_repository(&stale).unwrap();
+    assert_eq!(
+        store.get_repository(repo.id).unwrap().unwrap().pinned_at,
+        Some(ts(5))
+    );
+}
+
+#[test]
+fn a_remote_refresh_keeps_pins_and_new_repositories_start_unpinned() {
+    let store = store();
+    let old = repo("a", "1");
+    store.insert_repository(&old).unwrap();
+    store.set_repository_pinned(old.id, Some(ts(5))).unwrap();
+
+    // The refresh rewrites the provider facts of `a` and adds `b`. Even a
+    // record that claims to be pinned cannot pin a *new* repository.
+    let mut refreshed = old.clone();
+    refreshed
+        .remote
+        .as_mut()
+        .unwrap()
+        .details
+        .as_mut()
+        .unwrap()
+        .language = Some("Go".to_owned());
+    let mut fresh = repo("b", "2");
+    fresh.pinned_at = Some(ts(9));
+    store
+        .apply_listing(&update(
+            vec![fresh.clone()],
+            vec![refreshed],
+            vec![page(1, vec![info("1", "a"), info("2", "b")])],
+            7,
+        ))
+        .unwrap();
+
+    let a = store.get_repository(old.id).unwrap().unwrap();
+    assert_eq!(a.pinned_at, Some(ts(5)), "the refresh did not unpin it");
+    assert_eq!(
+        a.remote.unwrap().details.unwrap().language.as_deref(),
+        Some("Go"),
+        "but it did update the provider facts"
+    );
+    assert_eq!(
+        store.get_repository(fresh.id).unwrap().unwrap().pinned_at,
+        None
+    );
+}
+
+#[test]
+fn a_database_from_before_pins_gets_the_column_on_upgrade() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("old.db");
+    let repo = repo("a", "1");
+    {
+        let first = SqliteStore::open(&path).unwrap();
+        first.insert_repository(&repo).unwrap();
+    }
+    {
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "ALTER TABLE repositories DROP COLUMN pinned_at; PRAGMA user_version = 10;",
+        )
+        .unwrap();
+    }
+    let upgraded = SqliteStore::open(&path).unwrap();
+    assert_eq!(upgraded.schema_version().unwrap(), SCHEMA_VERSION);
+    let back = upgraded.get_repository(repo.id).unwrap().unwrap();
+    assert_eq!(back, repo, "the record is intact and unpinned");
+    upgraded
+        .set_repository_pinned(repo.id, Some(ts(3)))
+        .unwrap();
+    assert!(
+        upgraded
+            .get_repository(repo.id)
+            .unwrap()
+            .unwrap()
+            .is_pinned()
+    );
+}

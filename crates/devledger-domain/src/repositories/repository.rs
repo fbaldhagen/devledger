@@ -14,6 +14,10 @@ pub struct Repository {
     pub name: RepositoryName,
     pub description: String,
     pub remote: Option<RemoteRepository>,
+    /// When the person pinned it, if they did. Personal to this installation:
+    /// no synchronisation or discovery changes it, and pinning does not move
+    /// `updated_at`.
+    pub pinned_at: Option<Timestamp>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 }
@@ -82,9 +86,15 @@ impl Repository {
             name,
             description: description.into(),
             remote: None,
+            pinned_at: None,
             created_at: now,
             updated_at: now,
         }
+    }
+
+    #[must_use]
+    pub fn is_pinned(&self) -> bool {
+        self.pinned_at.is_some()
     }
 }
 
@@ -133,6 +143,15 @@ mod tests {
         let mut unsynced = remote(OwnerKind::User, 7);
         unsynced.details = None;
         assert_eq!(unsynced.relationship(Some(7)), None);
+    }
+
+    #[test]
+    fn a_new_repository_is_not_pinned_and_pinned_means_a_time_is_set() {
+        let now = Timestamp::from_unix_millis(5);
+        let mut repo = Repository::new_local(RepositoryName::new("api").unwrap(), "", now);
+        assert!(!repo.is_pinned());
+        repo.pinned_at = Some(now);
+        assert!(repo.is_pinned());
     }
 
     #[test]

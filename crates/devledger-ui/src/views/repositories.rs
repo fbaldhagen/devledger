@@ -209,7 +209,7 @@ impl RepositoriesView {
 
 fn repository_row(row: &RepoRow) -> RowContent {
     RowContent {
-        title: row.entry.repository.name.to_string(),
+        title: inventory::row_title(&row.entry.repository),
         subtitle: row.subtitle.clone(),
         dimmed: row.dimmed,
     }
@@ -294,6 +294,10 @@ impl Inner {
         this.pane.github_link.connect_clicked({
             let this = Rc::clone(this);
             move |_| this.open_on_github()
+        });
+        this.pane.pin_button.connect_clicked({
+            let this = Rc::clone(this);
+            move |_| this.toggle_pin()
         });
 
         this.github_button.connect_clicked({
@@ -451,6 +455,30 @@ impl Inner {
                         "Couldn’t open a web browser. The address is {url}."
                     ));
                 }
+            },
+        );
+    }
+
+    /// Pins the selected repository, or unpins it if it is pinned. The list
+    /// is read again afterwards, so the order and the star follow.
+    fn toggle_pin(self: &Rc<Self>) {
+        let Some((id, pinned)) = self
+            .current
+            .borrow()
+            .as_ref()
+            .map(|detail| (detail.repository.id, detail.repository.is_pinned()))
+        else {
+            return;
+        };
+        let this = Rc::clone(self);
+        self.ctx.call(
+            move |services| services.repositories.set_pinned(id, !pinned),
+            move |result| match result {
+                Ok(_) => this.reload(),
+                Err(error) => this.ctx.banner().show_error(&format!(
+                    "Couldn’t change the pin. {}",
+                    user_message(&error)
+                )),
             },
         );
     }
@@ -666,6 +694,14 @@ impl Inner {
         drop(state);
         pane.github_link
             .set_visible(repository.remote.as_ref().is_some_and(|r| r.url.is_some()));
+        pane.pin_button
+            .set_label(inventory::pin_button_label(repository));
+        pane.pin_button
+            .set_tooltip_text(Some(if repository.is_pinned() {
+                "Stop keeping this repository at the top of the list"
+            } else {
+                "Keep this repository at the top of the list"
+            }));
         pane.no_checkouts.set_text(if repository.remote.is_some() {
             REMOTE_ONLY_NOTE
         } else {
@@ -1133,6 +1169,8 @@ struct DetailPane {
     description: gtk::Label,
     remote: gtk::Label,
     github_link: gtk::Button,
+    /// Pins or unpins the repository (ADR 0034); its label says which.
+    pin_button: gtk::Button,
     add_checkout_button: gtk::Button,
     refresh_button: gtk::Button,
     checkouts: gtk::ListBox,
@@ -1237,6 +1275,7 @@ impl DetailPane {
             description,
             remote,
             github_link,
+            pin_button,
             add_checkout_button,
             refresh_button,
             checkouts,
@@ -1322,6 +1361,7 @@ impl FilterControls {
         let scope = match self.scope.selected() {
             1 => Scope::WithCheckout,
             2 => Scope::RemoteOnly,
+            3 => Scope::Pinned,
             _ => Scope::All,
         };
         let relationship = match self.owner.selected() {

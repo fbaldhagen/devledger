@@ -16,7 +16,7 @@ use super::{SqliteStore, require_change};
 const COLUMNS: &str = "id, name, description, provider, remote_id, owner, remote_url, \
                        visibility, default_branch, last_synced_at, created_at, updated_at, \
                        remote_description, remote_language, remote_is_fork, remote_is_archived, \
-                       remote_pushed_at, remote_owner_kind, remote_owner_id";
+                       remote_pushed_at, remote_owner_kind, remote_owner_id, pinned_at";
 
 fn repository_from_row(row: &Row<'_>) -> rusqlite::Result<Repository> {
     let name: String = row.get(1)?;
@@ -49,6 +49,7 @@ fn repository_from_row(row: &Row<'_>) -> rusqlite::Result<Repository> {
         name: RepositoryName::new(&name).map_err(|e| conversion_failure(1, Type::Text, e))?,
         description: row.get(2)?,
         remote,
+        pinned_at: read_opt_timestamp(row, 19)?,
         created_at: read_timestamp(row, 10)?,
         updated_at: read_timestamp(row, 11)?,
     })
@@ -161,6 +162,20 @@ impl RepositoryStore for SqliteStore {
 
     fn update_repository(&self, repository: &Repository) -> StoreResult<()> {
         let changed = self.with_connection(|conn| update(conn, repository))?;
+        require_change(changed, "repository")
+    }
+
+    fn set_repository_pinned(
+        &self,
+        id: RepositoryId,
+        pinned_at: Option<Timestamp>,
+    ) -> StoreResult<()> {
+        let changed = self.with_connection(|conn| {
+            conn.execute(
+                "UPDATE repositories SET pinned_at = ?2 WHERE id = ?1",
+                params![id_text(id), pinned_at.map(Timestamp::unix_millis)],
+            )
+        })?;
         require_change(changed, "repository")
     }
 
