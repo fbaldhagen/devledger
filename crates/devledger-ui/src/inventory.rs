@@ -35,6 +35,8 @@ pub enum Scope {
     WithCheckout,
     /// Known to GitHub but not checked out here.
     RemoteOnly,
+    /// The ones the person pinned.
+    Pinned,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -64,6 +66,7 @@ impl Filter {
             Scope::All => true,
             Scope::WithCheckout => entry.has_checkout,
             Scope::RemoteOnly => remote.is_some() && !entry.has_checkout,
+            Scope::Pinned => entry.repository.is_pinned(),
         };
         let relationship = self
             .relationship
@@ -81,7 +84,8 @@ impl Filter {
     }
 }
 
-/// The entries that pass `filter`, in `sort` order.
+/// The entries that pass `filter`, pinned ones first, each group in `sort`
+/// order.
 #[must_use]
 pub fn apply(
     entries: &[InventoryEntry],
@@ -103,6 +107,9 @@ pub fn apply(
             .and_then(|d| d.pushed_at)
     };
     shown.sort_by(|a, b| {
+        // `false` orders before `true`, so the pinned (compared the other way
+        // round) come first, whatever the sort.
+        let by_pin = b.repository.is_pinned().cmp(&a.repository.is_pinned());
         let by_name = || {
             a.repository
                 .name
@@ -110,11 +117,11 @@ pub fn apply(
                 .to_lowercase()
                 .cmp(&b.repository.name.as_str().to_lowercase())
         };
-        match sort {
+        by_pin.then_with(|| match sort {
             Sort::Name => by_name(),
             // `Option` orders `None` first; reversed, never-pushed goes last.
             Sort::RecentPush => pushed(b).cmp(&pushed(a)).then_with(by_name),
-        }
+        })
     });
     shown
 }
@@ -176,6 +183,27 @@ fn visibility_label(visibility: Visibility) -> &'static str {
         Visibility::Public => "Public",
         Visibility::Private => "Private",
         Visibility::Internal => "Internal",
+    }
+}
+
+/// The first line of a list row: the name, with a star in front of a pinned
+/// repository.
+#[must_use]
+pub fn row_title(repository: &Repository) -> String {
+    if repository.is_pinned() {
+        format!("★ {}", repository.name)
+    } else {
+        repository.name.to_string()
+    }
+}
+
+/// What the pin button in the detail pane offers to do.
+#[must_use]
+pub fn pin_button_label(repository: &Repository) -> &'static str {
+    if repository.is_pinned() {
+        "Unpin"
+    } else {
+        "Pin"
     }
 }
 
@@ -482,6 +510,11 @@ mod tests {
 
     // ---------------------------------------------------------- filtering
 
+    fn pinned(mut entry: InventoryEntry, secs: i64) -> InventoryEntry {
+        entry.repository.pinned_at = Some(at(secs));
+        entry
+    }
+
     fn sample() -> Vec<InventoryEntry> {
         vec![
             entry(Spec {
@@ -510,6 +543,56 @@ mod tests {
             }),
             local_only("scratch"),
         ]
+    }
+
+    #[test]
+    fn pinned_repositories_come_first_whatever_the_sort_and_keep_the_sort_inside_each_group() {
+        let mut all = sample();
+        // `friend` (never pushed) and `work-rust` are pinned.
+        for entry in &mut all {
+            if matches!(entry.repository.name.as_str(), "friend" | "work-rust") {
+                entry.repository.pinned_at = Some(at(5));
+            }
+        }
+        let by_name = apply(&all, &Filter::default(), Sort::Name, Some(7));
+        assert_eq!(
+            names(&by_name),
+            ["friend", "work-rust", "mine-go", "mine-rust", "scratch"]
+        );
+        // Recent push: `friend` never pushed, yet it stays in the pinned group,
+        // there last; the others keep their own order below.
+        let by_push = apply(&all, &Filter::default(), Sort::RecentPush, Some(7));
+        assert_eq!(
+            names(&by_push),
+            ["work-rust", "friend", "mine-go", "mine-rust", "scratch"]
+        );
+    }
+
+    #[test]
+    fn the_pinned_scope_shows_only_pinned_repositories_and_none_when_nothing_is_pinned() {
+        let filter = Filter {
+            scope: Scope::Pinned,
+            ..Filter::default()
+        };
+        let mut all = sample();
+        assert!(apply(&all, &filter, Sort::Name, Some(7)).is_empty());
+        all[3] = pinned(all[3].clone(), 9);
+        all[4] = pinned(all[4].clone(), 9);
+        assert_eq!(
+            names(&apply(&all, &filter, Sort::Name, Some(7))),
+            ["friend", "scratch"]
+        );
+    }
+
+    #[test]
+    fn a_pinned_repository_shows_a_star_and_offers_unpin() {
+        let plain = sample()[0].repository.clone();
+        assert_eq!(row_title(&plain), "mine-rust");
+        assert_eq!(pin_button_label(&plain), "Pin");
+        let mut starred = plain;
+        starred.pinned_at = Some(at(1));
+        assert_eq!(row_title(&starred), "★ mine-rust");
+        assert_eq!(pin_button_label(&starred), "Unpin");
     }
 
     #[test]
