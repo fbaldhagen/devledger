@@ -50,6 +50,10 @@ const MIGRATIONS: &[Migration] = &[
         version: 10,
         sql: include_str!("migrations/0010_action_task_link.sql"),
     },
+    Migration {
+        version: 11,
+        sql: include_str!("migrations/0011_repository_pins.sql"),
+    },
 ];
 
 /// Schema version produced by the newest migration.

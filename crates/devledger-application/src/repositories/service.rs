@@ -63,6 +63,23 @@ impl RepositoryService {
         Ok(self.repositories.list_repositories()?)
     }
 
+    /// Pins or unpins a repository and returns it as it now is (ADR 0034).
+    ///
+    /// Asking for the state it is already in changes nothing: pinning a pinned
+    /// repository keeps the time it was first pinned, and nothing is written.
+    pub fn set_pinned(&self, id: RepositoryId, pinned: bool) -> ApplicationResult<Repository> {
+        let repository = self.get_repository(id)?;
+        if repository.is_pinned() == pinned {
+            return Ok(repository);
+        }
+        let pinned_at = pinned.then(|| self.clock.now());
+        self.repositories.set_repository_pinned(id, pinned_at)?;
+        Ok(Repository {
+            pinned_at,
+            ..repository
+        })
+    }
+
     /// Registers a local checkout, optionally attached to a repository.
     pub fn add_checkout(
         &self,
@@ -145,6 +162,48 @@ mod tests {
         assert!(matches!(
             svc.create_local_repository("", ""),
             Err(ApplicationError::InvalidName(_))
+        ));
+    }
+
+    #[test]
+    fn pinning_sets_a_time_and_unpinning_clears_it_without_touching_updated_at() {
+        let svc = service();
+        let repo = svc.create_local_repository("api", "").unwrap();
+        assert!(!repo.is_pinned());
+
+        let pinned = svc.set_pinned(repo.id, true).unwrap();
+        assert!(pinned.is_pinned());
+        assert_eq!(pinned.updated_at, repo.updated_at);
+        assert_eq!(svc.get_repository(repo.id).unwrap(), pinned);
+
+        let unpinned = svc.set_pinned(repo.id, false).unwrap();
+        assert!(!unpinned.is_pinned());
+        assert!(!svc.get_repository(repo.id).unwrap().is_pinned());
+    }
+
+    #[test]
+    fn pinning_twice_keeps_the_first_time() {
+        let svc = service();
+        let repo = svc.create_local_repository("api", "").unwrap();
+        let first = svc.set_pinned(repo.id, true).unwrap().pinned_at;
+        let second = svc.set_pinned(repo.id, true).unwrap().pinned_at;
+        assert!(first.is_some());
+        assert_eq!(first, second);
+        // And unpinning something not pinned is a quiet no-op.
+        let other = svc.create_local_repository("web", "").unwrap();
+        assert!(!svc.set_pinned(other.id, false).unwrap().is_pinned());
+    }
+
+    #[test]
+    fn pinning_a_missing_repository_fails() {
+        let err = service()
+            .set_pinned(RepositoryId::generate(), true)
+            .unwrap_err();
+        assert!(matches!(
+            err,
+            ApplicationError::NotFound {
+                entity: "repository"
+            }
         ));
     }
 

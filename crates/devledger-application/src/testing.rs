@@ -124,16 +124,42 @@ impl ProjectStore for InMemoryStore {
 
 impl RepositoryStore for InMemoryStore {
     fn insert_repository(&self, repository: &Repository) -> StoreResult<()> {
-        self.state()
-            .repositories
-            .insert(repository.id, repository.clone());
+        // Like the database: a new record is never pinned.
+        self.state().repositories.insert(
+            repository.id,
+            Repository {
+                pinned_at: None,
+                ..repository.clone()
+            },
+        );
         Ok(())
+    }
+
+    fn set_repository_pinned(
+        &self,
+        id: RepositoryId,
+        pinned_at: Option<Timestamp>,
+    ) -> StoreResult<()> {
+        match self.state().repositories.get_mut(&id) {
+            Some(slot) => {
+                slot.pinned_at = pinned_at;
+                Ok(())
+            }
+            None => Err(StoreError::NotFound {
+                entity: "repository",
+            }),
+        }
     }
 
     fn update_repository(&self, repository: &Repository) -> StoreResult<()> {
         match self.state().repositories.get_mut(&repository.id) {
             Some(slot) => {
-                *slot = repository.clone();
+                // Like the database: the pin is not part of an update.
+                let pinned_at = slot.pinned_at;
+                *slot = Repository {
+                    pinned_at,
+                    ..repository.clone()
+                };
                 Ok(())
             }
             None => Err(StoreError::NotFound {
@@ -864,8 +890,25 @@ impl RemoteInventoryStore for InMemoryStore {
                 });
             }
         }
-        for repository in update.insert.iter().chain(&update.update) {
-            state.repositories.insert(repository.id, repository.clone());
+        for repository in &update.insert {
+            state.repositories.insert(
+                repository.id,
+                Repository {
+                    pinned_at: None,
+                    ..repository.clone()
+                },
+            );
+        }
+        for repository in &update.update {
+            // The pin is not part of an update (see `update_repository`).
+            let pinned_at = state.repositories[&repository.id].pinned_at;
+            state.repositories.insert(
+                repository.id,
+                Repository {
+                    pinned_at,
+                    ..repository.clone()
+                },
+            );
         }
         state.pages = update.pages.clone();
         state.sync = Some(update.state.clone());

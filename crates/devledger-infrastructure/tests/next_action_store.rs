@@ -444,10 +444,13 @@ fn a_database_from_before_the_link_gets_the_column_on_upgrade() {
         first.insert_action(&a).unwrap();
     }
     {
-        // Rewind: drop the column and the version, as a slice-29 file would be.
+        // Rewind: undo migrations 11 and 10 and the version, as a slice-29 file
+        // would be (a later migration's column must go too, or it would be
+        // added twice on the way back up).
         let conn = rusqlite::Connection::open(&path).unwrap();
         conn.execute_batch(
-            "DROP INDEX idx_actions_task; ALTER TABLE next_actions DROP COLUMN task_id; \
+            "ALTER TABLE repositories DROP COLUMN pinned_at; \
+             DROP INDEX idx_actions_task; ALTER TABLE next_actions DROP COLUMN task_id; \
              PRAGMA user_version = 9;",
         )
         .unwrap();

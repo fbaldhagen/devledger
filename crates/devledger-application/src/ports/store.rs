@@ -48,7 +48,18 @@ pub trait ProjectStore: Send + Sync {
 
 pub trait RepositoryStore: Send + Sync {
     fn insert_repository(&self, repository: &Repository) -> StoreResult<()>;
+    /// Writes everything about a repository **except its pin**: a record read
+    /// before the person pinned it must not undo the pin when written back.
     fn update_repository(&self, repository: &Repository) -> StoreResult<()>;
+
+    /// Pins (`Some(time)`) or unpins (`None`) a repository. Touches nothing
+    /// else, not even `updated_at`. Fails with `NotFound` if there is none.
+    fn set_repository_pinned(
+        &self,
+        id: RepositoryId,
+        pinned_at: Option<Timestamp>,
+    ) -> StoreResult<()>;
+
     fn get_repository(&self, id: RepositoryId) -> StoreResult<Option<Repository>>;
 
     /// Lists repositories ordered by name (case-insensitive).
