@@ -525,7 +525,8 @@ fn a_database_from_before_pins_gets_the_column_on_upgrade() {
     {
         let conn = rusqlite::Connection::open(&path).unwrap();
         conn.execute_batch(
-            "ALTER TABLE repositories DROP COLUMN pinned_at; PRAGMA user_version = 10;",
+            "ALTER TABLE repositories DROP COLUMN pinned_at; \
+             ALTER TABLE board_columns DROP COLUMN color; PRAGMA user_version = 10;",
         )
         .unwrap();
     }

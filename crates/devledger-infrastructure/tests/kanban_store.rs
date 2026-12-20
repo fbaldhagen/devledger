@@ -6,7 +6,7 @@ use devledger_application::ports::{
 use devledger_domain::common::Timestamp;
 use devledger_domain::decisions::{Decision, DecisionInput};
 use devledger_domain::journal::{EntryInput, JournalEntry};
-use devledger_domain::kanban::{Column, ColumnId, Task, TaskId, TaskInput};
+use devledger_domain::kanban::{Column, ColumnColor, ColumnId, Task, TaskId, TaskInput};
 use devledger_domain::projects::{Project, ProjectId, ProjectName};
 use devledger_domain::repositories::{Repository, RepositoryName};
 use devledger_infrastructure::persistence::{SCHEMA_VERSION, SqliteStore};
@@ -128,6 +128,107 @@ fn columns_are_added_at_the_end_and_round_trip() {
 /// only the stored position can put the item last.
 fn lowest_id<T>() -> devledger_domain::common::Id<T> {
     "00000000-0000-7000-8000-000000000000".parse().unwrap()
+}
+
+#[test]
+fn a_columns_colour_is_stored_changed_and_cleared_without_touching_its_place() {
+    let s = store();
+    let (p, columns) = board(&s);
+    assert!(
+        s.list_columns(p.id)
+            .unwrap()
+            .iter()
+            .all(|c| c.color.is_none())
+    );
+
+    // Every colour in the palette round-trips.
+    for (column, color) in columns.iter().zip(ColumnColor::ALL) {
+        let mut coloured = column.clone();
+        coloured.color = Some(color);
+        s.update_column(&coloured).unwrap();
+        assert_eq!(s.get_column(column.id).unwrap().unwrap().color, Some(color));
+    }
+    for color in ColumnColor::ALL {
+        let mut middle = columns[1].clone();
+        middle.color = Some(color);
+        s.update_column(&middle).unwrap();
+        assert_eq!(s.list_columns(p.id).unwrap()[1].color, Some(color));
+    }
+    assert_eq!(names(&s, p.id), ["A", "B", "C"]);
+
+    let mut plain = columns[1].clone();
+    plain.color = None;
+    s.update_column(&plain).unwrap();
+    assert_eq!(s.list_columns(p.id).unwrap()[1].color, None);
+    // The other columns kept theirs.
+    assert_eq!(
+        s.list_columns(p.id).unwrap()[0].color,
+        Some(ColumnColor::ALL[0])
+    );
+}
+
+#[test]
+fn a_column_inserted_with_a_colour_keeps_it() {
+    let s = store();
+    let p = project(&s, "App");
+    let mut c = column(p.id, "Blocked");
+    c.color = Some(ColumnColor::Red);
+    s.insert_column(&c).unwrap();
+    assert_eq!(
+        s.get_column(c.id).unwrap().unwrap().color,
+        Some(ColumnColor::Red)
+    );
+}
+
+#[test]
+fn a_damaged_colour_cannot_be_stored_and_one_found_in_the_file_is_not_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("board.db");
+    let s = SqliteStore::open(&path).unwrap();
+    let (p, columns) = board(&s);
+    let raw = rusqlite::Connection::open(&path).unwrap();
+    // The database itself refuses a colour that is not in the list.
+    assert!(
+        raw.execute(
+            "UPDATE board_columns SET color = 'chartreuse' WHERE name = 'A'",
+            [],
+        )
+        .is_err()
+    );
+    // And if one got in anyway, reading says so rather than guessing.
+    raw.execute_batch("PRAGMA ignore_check_constraints = ON;")
+        .unwrap();
+    raw.execute(
+        "UPDATE board_columns SET color = 'chartreuse' WHERE name = 'A'",
+        [],
+    )
+    .unwrap();
+    assert!(s.get_column(columns[0].id).is_err());
+    assert!(s.list_columns(p.id).is_err());
+    assert!(s.get_column(columns[1].id).unwrap().is_some());
+}
+
+#[test]
+fn a_column_in_a_file_from_before_colours_opens_plain() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("old.db");
+    let (project_id, column_id);
+    {
+        let s = SqliteStore::open(&path).unwrap();
+        let (p, columns) = board(&s);
+        (project_id, column_id) = (p.id, columns[0].id);
+    }
+    {
+        let raw = rusqlite::Connection::open(&path).unwrap();
+        raw.execute_batch(
+            "ALTER TABLE repositories DROP COLUMN pinned_at; \
+             ALTER TABLE board_columns DROP COLUMN color; PRAGMA user_version = 10;",
+        )
+        .unwrap();
+    }
+    let s = SqliteStore::open(&path).unwrap();
+    assert_eq!(s.list_columns(project_id).unwrap().len(), 3);
+    assert_eq!(s.get_column(column_id).unwrap().unwrap().color, None);
 }
 
 #[test]
