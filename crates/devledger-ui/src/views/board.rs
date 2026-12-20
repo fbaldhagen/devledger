@@ -11,7 +11,7 @@ use devledger_application::ports::{ActionScope, ArchiveFilter, SearchTarget};
 use devledger_application::{AppServices, ApplicationResult};
 use devledger_domain::decisions::Decision;
 use devledger_domain::journal::JournalEntry;
-use devledger_domain::kanban::{Column, ColumnId, Task, TaskId, TaskInput};
+use devledger_domain::kanban::{Column, ColumnColor, ColumnId, Task, TaskId, TaskInput};
 use devledger_domain::next_actions::NextActionInput;
 use devledger_domain::projects::{Project, ProjectId};
 use devledger_domain::repositories::RepositoryId;
@@ -25,6 +25,7 @@ use crate::actions;
 use crate::board::{
     self, CardLink, LinkNames, TaskForm, card_links, card_moves, column_moves, decision_label,
 };
+use crate::board_colors;
 use crate::components::{
     DetailReader, FieldSpec, FormSpec, ReaderLabels, StateStack, first_available, present_form,
 };
@@ -134,10 +135,16 @@ struct MenuItem {
     action: Box<dyn Fn()>,
 }
 
-/// A line of a menu: an item, or a separator.
+/// A line of a menu: an item, a separator, or the row of colour swatches.
 enum Entry {
     Item(MenuItem),
     Separator,
+    /// The colours a column can have, the current one marked; choosing one
+    /// (or "No color", `None`) calls `pick`.
+    Colors {
+        current: Option<ColumnColor>,
+        pick: Rc<dyn Fn(Option<ColumnColor>)>,
+    },
 }
 
 impl Entry {
@@ -164,7 +171,10 @@ impl BoardView {
             .hexpand(true)
             .css_classes(["dim-label"])
             .build();
-        let add_column = gtk::Button::with_label("New Column…");
+        let add_column = gtk::Button::builder()
+            .label("New Column…")
+            .css_classes(["suggested-action"])
+            .build();
 
         let header = gtk::Box::builder()
             .spacing(8)
@@ -488,12 +498,15 @@ impl Inner {
             .visible(tasks.is_empty())
             .build();
 
+        let add_content = gtk::Box::builder()
+            .spacing(6)
+            .halign(gtk::Align::Start)
+            .build();
+        add_content.append(&gtk::Image::from_icon_name("list-add-symbolic"));
+        add_content.append(&gtk::Label::new(Some("Add Task…")));
         let add = gtk::Button::builder()
-            .label("Add Task…")
-            .css_classes(["flat"])
-            .margin_start(8)
-            .margin_end(8)
-            .margin_bottom(8)
+            .child(&add_content)
+            .css_classes(["flat", "kanban-add"])
             .build();
         add.update_property(&[gtk::accessible::Property::Label(&format!(
             "Add a task to {name}"
@@ -503,16 +516,20 @@ impl Inner {
             move |_| this.new_task(id)
         });
 
+        let mut classes = vec!["kanban-column"];
+        classes.extend(board_colors::class_of(column.color));
         let column_box = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .spacing(6)
             .width_request(COLUMN_WIDTH)
-            .css_classes(["kanban-column"])
+            .css_classes(classes)
             .build();
+        // "Add Task" sits right under the header, where it stays in reach
+        // however long the column grows.
         column_box.append(&header);
+        column_box.append(&add);
         column_box.append(&empty);
         column_box.append(&scroller);
-        column_box.append(&add);
 
         self.make_draggable(&header, &column_box, Dragged::Column(id));
         self.accept_drops_on_column(&column_box, id, &scroller, &order);
@@ -557,6 +574,14 @@ impl Inner {
                     move || this.move_column(id, position + 1)
                 }),
                 Entry::Separator,
+                Entry::Colors {
+                    current: column.color,
+                    pick: Rc::new({
+                        let this = Rc::clone(self);
+                        move |color| this.recolor_column(id, color)
+                    }),
+                },
+                Entry::Separator,
                 Entry::item("Delete Column…", {
                     let this = Rc::clone(self);
                     move || this.confirm_delete_column(id)
@@ -565,9 +590,7 @@ impl Inner {
         );
         let header = gtk::Box::builder()
             .spacing(6)
-            .margin_top(8)
-            .margin_start(10)
-            .margin_end(6)
+            .css_classes(["kanban-header"])
             .build();
         header.append(&title);
         header.append(&count);
@@ -939,6 +962,10 @@ impl Inner {
         self.column_form("Rename Column", "Save", current, move |name| {
             move |services: &AppServices| services.kanban.rename_column(id, &name).map(|_| ())
         });
+    }
+
+    fn recolor_column(self: &Rc<Self>, id: ColumnId, color: Option<ColumnColor>) {
+        self.change(move |services| services.kanban.color_column(id, color), "");
     }
 
     fn column_name(&self, id: ColumnId) -> Option<String> {
@@ -1320,9 +1347,16 @@ fn menu_popover(items: Vec<Entry>) -> gtk::Popover {
         .build();
     let popover = gtk::Popover::builder().child(&list).build();
     for item in items {
-        let Entry::Item(item) = item else {
-            list.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-            continue;
+        let item = match item {
+            Entry::Item(item) => item,
+            Entry::Separator => {
+                list.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+                continue;
+            }
+            Entry::Colors { current, pick } => {
+                list.append(&swatch_row(&popover, current, &pick));
+                continue;
+            }
         };
         let label = gtk::Label::builder().label(&item.label).xalign(0.0).build();
         let button = gtk::Button::builder()
@@ -1341,6 +1375,51 @@ fn menu_popover(items: Vec<Entry>) -> gtk::Popover {
         list.append(&button);
     }
     popover
+}
+
+/// The row of colour choices in a column menu: a caption, "No color" and one
+/// round swatch per colour. The current choice carries `selected`. Every
+/// swatch is a button with a name, so it works with keyboard and screen reader.
+fn swatch_row(
+    popover: &gtk::Popover,
+    current: Option<ColumnColor>,
+    pick: &Rc<dyn Fn(Option<ColumnColor>)>,
+) -> gtk::Box {
+    let row = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(4)
+        .margin_start(6)
+        .margin_end(6)
+        .margin_top(4)
+        .margin_bottom(4)
+        .build();
+    row.append(
+        &gtk::Label::builder()
+            .label("Color")
+            .xalign(0.0)
+            .css_classes(["dl-field-label"])
+            .build(),
+    );
+    let swatches = gtk::Box::builder().spacing(6).build();
+    let choices = std::iter::once(None).chain(ColumnColor::ALL.map(Some));
+    for choice in choices {
+        let name = board_colors::choice_label(choice);
+        let button = gtk::Button::builder()
+            .tooltip_text(name)
+            .css_classes(board_colors::swatch_classes(choice, choice == current))
+            .build();
+        button.update_property(&[gtk::accessible::Property::Label(name)]);
+        button.connect_clicked({
+            let (popover, pick) = (popover.clone(), Rc::clone(pick));
+            move |_| {
+                popover.popdown();
+                pick(choice);
+            }
+        });
+        swatches.append(&button);
+    }
+    row.append(&swatches);
+    row
 }
 
 fn menu_button(subject: &str, items: Vec<Entry>) -> gtk::MenuButton {

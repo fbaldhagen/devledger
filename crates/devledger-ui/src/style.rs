@@ -33,7 +33,7 @@ fn hex((r, g, b): (u8, u8, u8)) -> String {
 /// fixed: green, amber and red, used for meaning (live, needs attention, problem).
 #[must_use]
 pub fn css() -> String {
-    format!("{}{RULES}", palette())
+    format!("{}{RULES}{}", palette(), crate::board_colors::rules())
 }
 
 /// The colour definitions; the only part that is computed.
@@ -313,6 +313,25 @@ checkbutton:disabled check { opacity: 0.45; }
     border: 1px solid @dl_line;
     border-radius: 10px;
 }
+.kanban-column .kanban-header {
+    border-radius: 9px 9px 0 0;
+    padding: 12px 6px 6px 10px;
+}
+.kanban-column .kanban-add { margin: 0 8px; }
+.dl-swatch {
+    min-width: 22px;
+    min-height: 22px;
+    padding: 0;
+    border-radius: 11px;
+    border: 2px solid alpha(@theme_fg_color, 0.3);
+    background-image: none;
+}
+.dl-swatch.selected { border-color: @theme_fg_color; }
+.dl-swatch.none {
+    background: @theme_base_color;
+    border: 2px dashed @dl_check_edge;
+}
+.dl-swatch.none.selected { border: 2px solid @theme_fg_color; }
 .kanban-card {
     background: @theme_base_color;
     color: @theme_fg_color;
@@ -369,6 +388,8 @@ mod tests {
             "drop-into",
             "drop-left",
             "drop-right",
+            "kanban-header",
+            "kanban-add",
         ] {
             assert!(css.contains(&format!(".{class}")), "{class} is not styled");
             assert!(
@@ -526,6 +547,79 @@ mod tests {
             let hover = contrast(text, over(bad, 0.14, base));
             assert!(rest >= 4.5, "{name}: at rest {rest:.2}");
             assert!(hover >= 4.5, "{name}: on hover {hover:.2}");
+        }
+    }
+
+    // ---- column colours ----
+
+    /// A column's background is the canvas darkened by 5 % (`shade(..., 0.95)`).
+    fn column_background(canvas: Rgb) -> Rgb {
+        mix(canvas, Rgb(0.0, 0.0, 0.0), 0.05)
+    }
+
+    fn hue_rgb(color: devledger_domain::kanban::ColumnColor) -> Rgb {
+        let (r, g, b) = crate::board_colors::hue(color);
+        Rgb(channel(r), channel(g), channel(b))
+    }
+
+    /// The column title is the theme's text colour on the header tint, which
+    /// is a fixed hue over the column background: it must stay readable for
+    /// every colour on every theme.
+    #[test]
+    fn column_titles_are_readable_on_every_colour_tint() {
+        for (name, fg, _, canvas) in THEMES {
+            for color in devledger_domain::kanban::ColumnColor::ALL {
+                let tint = over(
+                    hue_rgb(color),
+                    crate::board_colors::HEADER_TINT,
+                    column_background(canvas),
+                );
+                let ratio = contrast(fg, tint);
+                assert!(ratio >= 4.5, "{name} {color:?}: {ratio:.2}");
+            }
+        }
+    }
+
+    /// The coloured edge must show against the column on light and dark
+    /// themes alike (it is a cue, not the only one: the name is the label).
+    #[test]
+    fn the_coloured_edge_shows_against_the_column_on_every_theme() {
+        for (name, _, _, canvas) in THEMES {
+            for color in devledger_domain::kanban::ColumnColor::ALL {
+                let ratio = contrast(hue_rgb(color), column_background(canvas));
+                assert!(ratio >= 2.2, "{name} {color:?}: {ratio:.2}");
+            }
+        }
+    }
+
+    /// A menu swatch must show against the popover's surface. Mid-tone hues
+    /// cannot reach 3:1 on both a white and a dark surface, so the swatch also
+    /// has an outline ring (`.dl-swatch`) and a name (tooltip, accessible label);
+    /// the fill itself must still reach 2.2:1.
+    #[test]
+    fn colour_swatches_stand_out_on_the_popover_surface() {
+        for (name, _, base, _) in THEMES {
+            for color in devledger_domain::kanban::ColumnColor::ALL {
+                let ratio = contrast(hue_rgb(color), base);
+                assert!(ratio >= 2.2, "{name} {color:?}: {ratio:.2}");
+            }
+        }
+    }
+
+    /// No two colours may be confused: every pair differs enough in hue
+    /// channel terms to be told apart (a coarse guard against a copy-paste).
+    #[test]
+    fn no_two_column_colours_are_near_identical() {
+        let all = devledger_domain::kanban::ColumnColor::ALL;
+        for (i, a) in all.iter().enumerate() {
+            for b in &all[i + 1..] {
+                let (x, y) = (hue_rgb(*a), hue_rgb(*b));
+                let distance = (x.0 - y.0).abs() + (x.1 - y.1).abs() + (x.2 - y.2).abs();
+                assert!(
+                    distance > 0.35,
+                    "{a:?} and {b:?} are too alike: {distance:.2}"
+                );
+            }
         }
     }
 
