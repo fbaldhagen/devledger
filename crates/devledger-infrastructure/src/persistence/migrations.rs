@@ -54,6 +54,10 @@ const MIGRATIONS: &[Migration] = &[
         version: 11,
         sql: include_str!("migrations/0011_repository_pins.sql"),
     },
+    Migration {
+        version: 12,
+        sql: include_str!("migrations/0012_column_colors.sql"),
+    },
 ];
 
 /// Schema version produced by the newest migration.

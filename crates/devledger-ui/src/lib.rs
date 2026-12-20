@@ -18,6 +18,7 @@ mod actions;
 mod app;
 mod backup;
 mod board;
+mod board_colors;
 pub mod bridge;
 mod commit_menu;
 mod components;

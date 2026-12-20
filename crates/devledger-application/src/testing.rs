@@ -1581,6 +1581,7 @@ impl KanbanStore for InMemoryStore {
         }
         let stored = &mut state.columns[slot];
         stored.name = column.name.clone();
+        stored.color = column.color;
         stored.updated_at = column.updated_at;
         Ok(())
     }

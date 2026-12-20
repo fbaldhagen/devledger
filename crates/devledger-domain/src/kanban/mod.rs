@@ -7,7 +7,7 @@ mod task;
 mod title;
 
 pub use column::{
-    Column, ColumnId, ColumnName, DEFAULT_COLUMNS, MAX_COLUMN_NAME_CHARS, MAX_COLUMNS,
+    Column, ColumnColor, ColumnId, ColumnName, DEFAULT_COLUMNS, MAX_COLUMN_NAME_CHARS, MAX_COLUMNS,
 };
 pub use error::KanbanError;
 pub use task::{MAX_DESCRIPTION_BYTES, Task, TaskId, TaskInput};

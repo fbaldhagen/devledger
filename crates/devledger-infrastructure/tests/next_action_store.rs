@@ -450,6 +450,7 @@ fn a_database_from_before_the_link_gets_the_column_on_upgrade() {
         let conn = rusqlite::Connection::open(&path).unwrap();
         conn.execute_batch(
             "ALTER TABLE repositories DROP COLUMN pinned_at; \
+             ALTER TABLE board_columns DROP COLUMN color; \
              DROP INDEX idx_actions_task; ALTER TABLE next_actions DROP COLUMN task_id; \
              PRAGMA user_version = 9;",
         )

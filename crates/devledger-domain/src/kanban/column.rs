@@ -13,6 +13,56 @@ pub const DEFAULT_COLUMNS: [&str; 3] = ["To do", "In progress", "Done"];
 
 pub type ColumnId = Id<Column>;
 
+/// The colours a column can be given: a short fixed list, so every one can be
+/// checked against the themes' backgrounds. The stored text is the
+/// lower-case name and never changes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ColumnColor {
+    Red,
+    Orange,
+    Yellow,
+    Green,
+    Teal,
+    Blue,
+    Purple,
+    Pink,
+}
+
+impl ColumnColor {
+    /// Every colour, in the order they are offered.
+    pub const ALL: [Self; 8] = [
+        Self::Red,
+        Self::Orange,
+        Self::Yellow,
+        Self::Green,
+        Self::Teal,
+        Self::Blue,
+        Self::Purple,
+        Self::Pink,
+    ];
+
+    /// The text stored for this colour.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Red => "red",
+            Self::Orange => "orange",
+            Self::Yellow => "yellow",
+            Self::Green => "green",
+            Self::Teal => "teal",
+            Self::Blue => "blue",
+            Self::Purple => "purple",
+            Self::Pink => "pink",
+        }
+    }
+
+    /// The colour stored as `text`, if it is one of ours.
+    #[must_use]
+    pub fn parse(text: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|c| c.as_str() == text)
+    }
+}
+
 /// A column's name: one non-empty line.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ColumnName(String);
@@ -60,6 +110,8 @@ pub struct Column {
     pub id: ColumnId,
     pub project: ProjectId,
     pub name: ColumnName,
+    /// `None` is the plain, uncoloured column.
+    pub color: Option<ColumnColor>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 }
@@ -70,6 +122,7 @@ impl Column {
             id: ColumnId::generate(),
             project,
             name: ColumnName::new(name)?,
+            color: None,
             created_at: now,
             updated_at: now,
         })
@@ -85,6 +138,17 @@ impl Column {
         self.name = name;
         self.updated_at = now;
         Ok(true)
+    }
+
+    /// Sets (or clears, with `None`) the column's colour. Returns whether
+    /// anything changed; if not, the "changed" time does not move.
+    pub fn set_color(&mut self, color: Option<ColumnColor>, now: Timestamp) -> bool {
+        if color == self.color {
+            return false;
+        }
+        self.color = color;
+        self.updated_at = now;
+        true
     }
 }
 
@@ -121,6 +185,35 @@ mod tests {
                 .same_as(&ColumnName::new("éA").unwrap())
         );
         assert!(!a.same_as(&ColumnName::new("Doing").unwrap()));
+    }
+
+    #[test]
+    fn every_colour_has_a_distinct_stored_name_that_reads_back() {
+        let mut seen = std::collections::HashSet::new();
+        for color in ColumnColor::ALL {
+            assert!(seen.insert(color.as_str()), "{color:?} repeats a name");
+            assert_eq!(ColumnColor::parse(color.as_str()), Some(color));
+        }
+        assert_eq!(ColumnColor::parse("Red"), None);
+        assert_eq!(ColumnColor::parse("#ff0000"), None);
+        assert_eq!(ColumnColor::parse(""), None);
+    }
+
+    #[test]
+    fn a_new_column_is_plain_and_colouring_moves_the_time_only_on_a_change() {
+        let mut column = Column::create(ProjectId::generate(), "Backlog", at(1)).unwrap();
+        assert_eq!(column.color, None);
+        assert!(!column.set_color(None, at(2)));
+        assert_eq!(column.updated_at, at(1));
+        assert!(column.set_color(Some(ColumnColor::Teal), at(3)));
+        assert_eq!(
+            (column.color, column.updated_at),
+            (Some(ColumnColor::Teal), at(3))
+        );
+        assert!(!column.set_color(Some(ColumnColor::Teal), at(4)));
+        assert_eq!(column.updated_at, at(3));
+        assert!(column.set_color(None, at(5)));
+        assert_eq!((column.color, column.updated_at), (None, at(5)));
     }
 
     #[test]

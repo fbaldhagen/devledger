@@ -3,7 +3,9 @@
 use devledger_application::kanban::place;
 use devledger_application::ports::{KanbanStore, StoreError, StoreResult};
 use devledger_domain::decisions::DecisionId;
-use devledger_domain::kanban::{Column, ColumnId, ColumnName, Task, TaskId, TaskTitle};
+use devledger_domain::kanban::{
+    Column, ColumnColor, ColumnId, ColumnName, Task, TaskId, TaskTitle,
+};
 use devledger_domain::projects::ProjectId;
 use rusqlite::types::Type;
 use rusqlite::{Connection, OptionalExtension as _, Row, params};
@@ -13,16 +15,27 @@ use super::codec::{
 };
 use super::{SqliteStore, require_change};
 
-const COLUMN_FIELDS: &str = "id, project_id, name, position, created_at, updated_at";
+const COLUMN_FIELDS: &str = "id, project_id, name, position, created_at, updated_at, color";
 const TASK_FIELDS: &str = "id, column_id, title, description, repository_id, journal_entry_id, \
                            decision_id, position, created_at, updated_at";
 
 fn column_from_row(row: &Row<'_>) -> rusqlite::Result<Column> {
     let name: String = row.get(2)?;
+    let color = match row.get::<_, Option<String>>(6)? {
+        None => None,
+        Some(text) => Some(ColumnColor::parse(&text).ok_or_else(|| {
+            conversion_failure(
+                6,
+                Type::Text,
+                std::io::Error::other("unknown column colour"),
+            )
+        })?),
+    };
     Ok(Column {
         id: read_id(row, 0)?,
         project: read_id(row, 1)?,
         name: ColumnName::new(&name).map_err(|e| conversion_failure(2, Type::Text, e))?,
+        color,
         created_at: read_timestamp(row, 4)?,
         updated_at: read_timestamp(row, 5)?,
     })
@@ -50,7 +63,7 @@ fn insert_column_in(conn: &Connection, column: &Column) -> rusqlite::Result<()> 
         &format!(
             "INSERT INTO board_columns ({COLUMN_FIELDS}) VALUES (?1, ?2, ?3, \
              (SELECT COALESCE(MAX(position) + 1, 0) FROM board_columns WHERE project_id = ?2), \
-             ?4, ?5)"
+             ?4, ?5, ?6)"
         ),
         params![
             id_text(column.id),
@@ -58,6 +71,7 @@ fn insert_column_in(conn: &Connection, column: &Column) -> rusqlite::Result<()> 
             column.name.as_str(),
             column.created_at.unix_millis(),
             column.updated_at.unix_millis(),
+            column.color.map(ColumnColor::as_str),
         ],
     )
     .map(|_| ())
@@ -132,11 +146,12 @@ impl KanbanStore for SqliteStore {
         // The project and the position are deliberately not in this statement.
         let changed = self.with_connection(|conn| {
             conn.execute(
-                "UPDATE board_columns SET name = ?2, updated_at = ?3 WHERE id = ?1",
+                "UPDATE board_columns SET name = ?2, updated_at = ?3, color = ?4 WHERE id = ?1",
                 params![
                     id_text(column.id),
                     column.name.as_str(),
                     column.updated_at.unix_millis(),
+                    column.color.map(ColumnColor::as_str),
                 ],
             )
         })?;
