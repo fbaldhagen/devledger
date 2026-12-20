@@ -13,6 +13,10 @@ pub const BAD: (u8, u8, u8) = (0xe0, 0x1b, 0x24);
 /// How far chip text is pulled from its hue towards the theme's text colour.
 pub const CHIP_TEXT_MIX: f64 = 0.65;
 
+/// Like [`CHIP_TEXT_MIX`] but for the red text of a Delete button, which sits
+/// on a plain surface and must read at 4.5:1 even on darker themes.
+pub const DESTRUCTIVE_TEXT_MIX: f64 = 0.74;
+
 /// Opacity of the theme's text colour used for the outline of an empty tick
 /// box. Strong enough to stand out from every surface (see the contrast test).
 pub const CHECK_EDGE_ALPHA: f64 = 0.7;
@@ -37,6 +41,7 @@ fn palette() -> String {
     let (ok, warn, bad) = (hex(OK), hex(WARN), hex(BAD));
     let mix = CHIP_TEXT_MIX;
     let edge = CHECK_EDGE_ALPHA;
+    let destructive = DESTRUCTIVE_TEXT_MIX;
     format!(
         r"
 @define-color dl_ok {ok};
@@ -50,6 +55,7 @@ fn palette() -> String {
 @define-color dl_bad_text mix(@dl_bad, @theme_fg_color, {mix});
 @define-color dl_accent_text mix(@dl_accent, @theme_fg_color, {mix});
 @define-color dl_check_edge alpha(@theme_fg_color, {edge});
+@define-color dl_destructive_text mix(@dl_bad, @theme_fg_color, {destructive});
 "
     )
 }
@@ -237,6 +243,31 @@ separator.dl-rule { min-height: 1px; background: @dl_line_soft; }
     padding: 10px 14px;
 }
 scrolledwindow.dl-paper { padding: 6px; }
+.dl-actionband {
+    background: @theme_base_color;
+    border-bottom: 1px solid @dl_line;
+    padding: 8px 14px;
+}
+.dl-actionband separator { margin: 4px 4px; }
+button.dl-destructive { color: @dl_destructive_text; }
+button.dl-destructive:hover { background: alpha(@dl_bad, 0.14); }
+button.dl-destructive:disabled { color: alpha(@theme_fg_color, 0.4); }
+
+/* ---- the message strip at the top of the window ---- */
+.dl-banner {
+    padding: 6px 6px 6px 12px;
+    border-bottom: 1px solid @dl_line;
+}
+.dl-banner.banner-error {
+    background: alpha(@dl_bad, 0.12);
+    box-shadow: inset 4px 0 0 @dl_bad;
+}
+.dl-banner.banner-info {
+    background: alpha(@dl_accent, 0.12);
+    box-shadow: inset 4px 0 0 @dl_accent;
+}
+.dl-banner.banner-error image { color: @dl_bad_text; }
+.dl-banner.banner-info image { color: @dl_accent_text; }
 .dl-actionbar {
     background: shade(@theme_bg_color, 0.97);
     border-top: 1px solid @dl_line;
@@ -320,7 +351,7 @@ pub fn install() {
 
 #[cfg(test)]
 mod tests {
-    use super::{BAD, CHECK_EDGE_ALPHA, CHIP_TEXT_MIX, OK, WARN, css};
+    use super::{BAD, CHECK_EDGE_ALPHA, CHIP_TEXT_MIX, DESTRUCTIVE_TEXT_MIX, OK, WARN, css};
     use crate::theme::Rgb;
 
     /// Only classes that the board code actually adds may be styled, and
@@ -452,6 +483,49 @@ mod tests {
                 let ratio = contrast(text, background);
                 assert!(ratio >= 4.5, "{name} chip on {theme}: contrast {ratio:.2}");
             }
+        }
+    }
+
+    // ---- the message strip ----
+
+    /// Text sits in the theme's own colour on a 12 % tint of the strip's hue
+    /// over the canvas; the icon (the hue pulled towards the text colour) must
+    /// stand out as a graphic. Accents of any lightness are tried, since the
+    /// theme picks the accent.
+    #[test]
+    fn banner_text_and_icon_are_readable_on_their_tint() {
+        const TINT: f64 = 0.12;
+        let bad = Rgb(channel(BAD.0), channel(BAD.1), channel(BAD.2));
+        let accents = [
+            Rgb(0.0, 0.0, 0.0),
+            Rgb(1.0, 1.0, 1.0),
+            Rgb(0.5, 0.5, 0.5),
+            Rgb(0.21, 0.52, 0.89),
+            Rgb(0.56, 0.74, 0.42),
+        ];
+        for (name, fg, _, canvas) in THEMES {
+            let hues = std::iter::once(("error", bad)).chain(accents.iter().map(|a| ("info", *a)));
+            for (kind, hue) in hues {
+                let background = over(hue, TINT, canvas);
+                let text = contrast(fg, background);
+                assert!(text >= 4.5, "{name} {kind} banner text: {text:.2}");
+                let icon = contrast(mix(hue, fg, CHIP_TEXT_MIX), background);
+                assert!(icon >= 3.0, "{name} {kind} banner icon: {icon:.2}");
+            }
+        }
+    }
+
+    /// The red text of a Delete button must read on the raised band, and on
+    /// its own hover tint.
+    #[test]
+    fn the_delete_button_text_is_readable_at_rest_and_on_hover() {
+        let bad = Rgb(channel(BAD.0), channel(BAD.1), channel(BAD.2));
+        for (name, fg, base, _) in THEMES {
+            let text = mix(bad, fg, DESTRUCTIVE_TEXT_MIX);
+            let rest = contrast(text, base);
+            let hover = contrast(text, over(bad, 0.14, base));
+            assert!(rest >= 4.5, "{name}: at rest {rest:.2}");
+            assert!(hover >= 4.5, "{name}: on hover {hover:.2}");
         }
     }
 

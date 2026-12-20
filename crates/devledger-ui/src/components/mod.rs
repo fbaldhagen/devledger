@@ -1,5 +1,6 @@
 //! Reusable widgets shared by several views.
 
+mod action_bar;
 mod banner;
 pub mod card;
 mod detail_reader;
@@ -11,6 +12,7 @@ mod path_list;
 mod state_stack;
 mod status_page;
 
+pub use action_bar::{ActionBar, delete_button};
 pub use banner::Banner;
 pub use card::{Card, Source, chip};
 pub use detail_reader::{DetailReader, ReaderLabels};

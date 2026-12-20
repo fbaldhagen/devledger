@@ -13,6 +13,7 @@
 //! - Pure logic (section model, error messages) is kept free of widgets so it
 //!   can be unit-tested without a display.
 
+mod action_roles;
 mod actions;
 mod app;
 mod backup;

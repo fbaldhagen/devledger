@@ -17,8 +17,10 @@ use gtk4 as gtk;
 
 use super::journal::{dropdown, field, label, page_with_actions, scrolled, set_options};
 use super::{NextActionsPanel, PanelContext, compact, heading, parent_window};
+use crate::action_roles::Role;
 use crate::components::{
-    MasterList, MasterListConfig, RowContent, first_available, fit_width, status_page,
+    ActionBar, MasterList, MasterListConfig, RowContent, delete_button, first_available, fit_width,
+    status_page,
 };
 use crate::context::UiContext;
 use crate::decisions::{self, Filter, LinkNames};
@@ -408,16 +410,26 @@ impl DecisionsView {
         let reader = Reader::new(ctx);
         let editor = Editor::new(ctx);
         let edit_button = gtk::Button::with_label("Edit");
-        let delete_button = gtk::Button::builder()
-            .label("Delete")
-            .css_classes(["destructive-action"])
-            .build();
+        let delete_button = delete_button("Delete this decision");
         let save_button = gtk::Button::builder()
             .label("Save")
-            .css_classes(["suggested-action"])
             .tooltip_text("Save (Ctrl+S)")
             .build();
         let cancel_button = gtk::Button::with_label("Cancel");
+        let read_bar = ActionBar::new(
+            "Decision",
+            &[
+                (&edit_button, Role::Secondary),
+                (&delete_button, Role::Destructive),
+            ],
+        );
+        let edit_bar = ActionBar::new(
+            "Editing decision",
+            &[
+                (&cancel_button, Role::Secondary),
+                (&save_button, Role::Primary),
+            ],
+        );
 
         let pages = gtk::Stack::builder()
             .hexpand(true)
@@ -434,12 +446,9 @@ impl DecisionsView {
             ),
             Some("empty"),
         );
+        pages.add_named(&page_with_actions(&reader.root, &read_bar), Some("view"));
         pages.add_named(
-            &page_with_actions(&reader.root, &[&edit_button, &delete_button]),
-            Some("view"),
-        );
-        pages.add_named(
-            &page_with_actions(&scrolled(&editor.root), &[&cancel_button, &save_button]),
+            &page_with_actions(&scrolled(&editor.root), &edit_bar),
             Some("edit"),
         );
         pages.set_visible_child_name("empty");
