@@ -17,8 +17,10 @@ use gtk::prelude::*;
 use gtk4 as gtk;
 
 use super::{NextActionsPanel, PanelContext, compact, parent_window};
+use crate::action_roles::Role;
 use crate::components::{
-    MasterList, MasterListConfig, RowContent, first_available, fit_width, status_page,
+    ActionBar, MasterList, MasterListConfig, RowContent, delete_button, first_available, fit_width,
+    status_page,
 };
 use crate::context::UiContext;
 use crate::errors::user_message;
@@ -368,8 +370,8 @@ impl Editor {
 fn detail_pages(
     reader: &Reader,
     editor: &Editor,
-    read_actions: [&gtk::Button; 2],
-    edit_actions: [&gtk::Button; 2],
+    read_bar: &ActionBar,
+    edit_bar: &ActionBar,
 ) -> gtk::Stack {
     let pages = gtk::Stack::builder()
         .hexpand(true)
@@ -385,14 +387,8 @@ fn detail_pages(
         ),
         Some("empty"),
     );
-    pages.add_named(
-        &page_with_actions(&reader.root, &read_actions),
-        Some("view"),
-    );
-    pages.add_named(
-        &page_with_actions(&editor.root, &edit_actions),
-        Some("edit"),
-    );
+    pages.add_named(&page_with_actions(&reader.root, read_bar), Some("view"));
+    pages.add_named(&page_with_actions(&editor.root, edit_bar), Some("edit"));
     pages.set_visible_child_name("empty");
     pages
 }
@@ -428,23 +424,28 @@ impl JournalView {
         let reader = Reader::new(ctx);
         let editor = Editor::new(ctx);
         let edit_button = gtk::Button::with_label("Edit");
-        let delete_button = gtk::Button::builder()
-            .label("Delete")
-            .css_classes(["destructive-action"])
-            .build();
+        let delete_button = delete_button("Delete this entry");
         let save_button = gtk::Button::builder()
             .label("Save")
-            .css_classes(["suggested-action"])
             .tooltip_text("Save (Ctrl+S)")
             .build();
         let cancel_button = gtk::Button::with_label("Cancel");
 
-        let pages = detail_pages(
-            &reader,
-            &editor,
-            [&edit_button, &delete_button],
-            [&cancel_button, &save_button],
+        let read_bar = ActionBar::new(
+            "Journal entry",
+            &[
+                (&edit_button, Role::Secondary),
+                (&delete_button, Role::Destructive),
+            ],
         );
+        let edit_bar = ActionBar::new(
+            "Editing entry",
+            &[
+                (&cancel_button, Role::Secondary),
+                (&save_button, Role::Primary),
+            ],
+        );
+        let pages = detail_pages(&reader, &editor, &read_bar, &edit_bar);
 
         let root = gtk::Paned::builder()
             .orientation(gtk::Orientation::Horizontal)
@@ -608,28 +609,23 @@ impl JournalView {
     }
 }
 
-pub(super) fn page_with_actions(
-    content: &impl IsA<gtk::Widget>,
-    actions: &[&gtk::Button],
-) -> gtk::Box {
+/// A detail page: the action band across the top, the content under it.
+pub(super) fn page_with_actions(content: &impl IsA<gtk::Widget>, bar: &ActionBar) -> gtk::Box {
     let page = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
-        .spacing(8)
+        .build();
+    page.append(bar.widget());
+    let body = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .vexpand(true)
         .margin_top(12)
         .margin_bottom(12)
         .margin_start(14)
         .margin_end(14)
         .build();
     content.set_vexpand(true);
-    page.append(content);
-    let row = gtk::Box::builder()
-        .spacing(8)
-        .halign(gtk::Align::End)
-        .build();
-    for button in actions {
-        row.append(*button);
-    }
-    page.append(&row);
+    body.append(content);
+    page.append(&body);
     page
 }
 

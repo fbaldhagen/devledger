@@ -51,7 +51,7 @@ impl Source {
 
 /// Every class this module (and the pages built from it) puts on a widget.
 #[cfg(test)]
-pub const STYLED_CLASSES: [&str; 27] = [
+pub const STYLED_CLASSES: [&str; 32] = [
     "dl-card",
     "dl-card-header",
     "dl-card-title",
@@ -79,6 +79,11 @@ pub const STYLED_CLASSES: [&str; 27] = [
     "dl-page-title",
     "dl-page-subtitle",
     "tone-good",
+    "dl-actionband",
+    "dl-destructive",
+    "dl-banner",
+    "banner-error",
+    "banner-info",
 ];
 
 /// A titled, raised group of rows.
