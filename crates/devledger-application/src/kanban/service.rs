@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
 use devledger_domain::kanban::{
-    Column, ColumnId, ColumnName, DEFAULT_COLUMNS, KanbanError, MAX_COLUMNS, Task, TaskId,
-    TaskInput,
+    Column, ColumnColor, ColumnId, ColumnName, DEFAULT_COLUMNS, KanbanError, MAX_COLUMNS, Task,
+    TaskId, TaskInput,
 };
 use devledger_domain::projects::ProjectId;
 
@@ -83,6 +83,20 @@ impl KanbanService {
         let siblings = self.store.list_columns(column.project)?;
         refuse_duplicate(&siblings, &new_name, Some(id))?;
         if column.rename(name, self.clock.now())? {
+            self.store.update_column(&column)?;
+        }
+        Ok(column)
+    }
+
+    /// Sets a column's colour, or clears it with `None`; choosing the colour
+    /// it already has writes nothing.
+    pub fn color_column(
+        &self,
+        id: ColumnId,
+        color: Option<ColumnColor>,
+    ) -> ApplicationResult<Column> {
+        let mut column = self.column(id)?;
+        if column.set_color(color, self.clock.now()) {
             self.store.update_column(&column)?;
         }
         Ok(column)

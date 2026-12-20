@@ -5,7 +5,8 @@ use devledger_domain::common::Timestamp;
 use devledger_domain::decisions::{Decision, DecisionId, DecisionInput, DecisionNumber};
 use devledger_domain::journal::{EntryInput, JournalEntry, JournalEntryId};
 use devledger_domain::kanban::{
-    Column, ColumnId, DEFAULT_COLUMNS, KanbanError, MAX_COLUMNS, Task, TaskId, TaskInput,
+    Column, ColumnColor, ColumnId, DEFAULT_COLUMNS, KanbanError, MAX_COLUMNS, Task, TaskId,
+    TaskInput,
 };
 use devledger_domain::projects::{Project, ProjectId, ProjectName};
 use devledger_domain::repositories::{Repository, RepositoryName};
@@ -191,6 +192,60 @@ fn renaming_moves_the_changed_time_only_on_a_real_change() {
     let changed = w.service.rename_column(id, "Backlog").unwrap();
     assert_eq!(changed.updated_at, at(5_000));
     assert_eq!(changed.created_at, at(1_000));
+}
+
+#[test]
+fn colouring_a_column_is_remembered_cleared_and_writes_only_on_a_change() {
+    let w = world();
+    let p = project(&w, "App");
+    let board = w.service.board(p).unwrap();
+    let (a, b) = (board.columns[0].id, board.columns[1].id);
+    assert!(board.columns.iter().all(|c| c.color.is_none()));
+
+    w.clock.set(5_000);
+    let blue = w.service.color_column(a, Some(ColumnColor::Blue)).unwrap();
+    assert_eq!(
+        (blue.color, blue.updated_at),
+        (Some(ColumnColor::Blue), at(5_000))
+    );
+    let columns = w.service.board(p).unwrap().columns;
+    assert_eq!(columns[0].color, Some(ColumnColor::Blue));
+    // Only the chosen column changed.
+    assert_eq!(columns[1].color, None);
+    assert_eq!(columns[1].id, b);
+
+    w.clock.set(9_000);
+    let same = w.service.color_column(a, Some(ColumnColor::Blue)).unwrap();
+    assert_eq!(same.updated_at, at(5_000));
+    let cleared = w.service.color_column(a, None).unwrap();
+    assert_eq!((cleared.color, cleared.updated_at), (None, at(9_000)));
+    assert_eq!(w.service.board(p).unwrap().columns[0].color, None);
+}
+
+#[test]
+fn renaming_a_column_keeps_its_colour_and_colouring_keeps_its_name() {
+    let w = world();
+    let p = project(&w, "App");
+    let id = w.service.board(p).unwrap().columns[0].id;
+    w.service.color_column(id, Some(ColumnColor::Teal)).unwrap();
+    let renamed = w.service.rename_column(id, "Backlog").unwrap();
+    assert_eq!(renamed.color, Some(ColumnColor::Teal));
+    w.service.color_column(id, Some(ColumnColor::Pink)).unwrap();
+    let column = &w.service.board(p).unwrap().columns[0];
+    assert_eq!(
+        (column.name.as_str(), column.color),
+        ("Backlog", Some(ColumnColor::Pink))
+    );
+}
+
+#[test]
+fn colouring_a_column_that_does_not_exist_is_refused() {
+    let w = world();
+    assert!(
+        w.service
+            .color_column(ColumnId::generate(), Some(ColumnColor::Red))
+            .is_err()
+    );
 }
 
 #[test]
@@ -433,6 +488,19 @@ fn updating_to_the_same_content_writes_nothing() {
     assert_eq!(writes(), 1);
     service.rename_column(todo, "Backlog").unwrap();
     assert_eq!(writes(), 2);
+
+    service.color_column(todo, None).unwrap();
+    assert_eq!(writes(), 2, "already plain, no write");
+    service
+        .color_column(todo, Some(ColumnColor::Green))
+        .unwrap();
+    assert_eq!(writes(), 3);
+    service
+        .color_column(todo, Some(ColumnColor::Green))
+        .unwrap();
+    assert_eq!(writes(), 3, "same colour, no write");
+    service.color_column(todo, None).unwrap();
+    assert_eq!(writes(), 4);
 }
 
 #[test]
