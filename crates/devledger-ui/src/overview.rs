@@ -87,7 +87,9 @@ pub(crate) fn repository_names(stored: &StoredOverview) -> HashMap<RepositoryId,
         .collect()
 }
 
-fn project_names(stored: &StoredOverview) -> HashMap<devledger_domain::projects::ProjectId, &str> {
+pub(crate) fn project_names(
+    stored: &StoredOverview,
+) -> HashMap<devledger_domain::projects::ProjectId, &str> {
     stored
         .projects
         .iter()
@@ -143,7 +145,7 @@ pub fn attention_rows(stored: &StoredOverview, statuses: &[CheckoutStatus]) -> V
 }
 
 /// The names of the active projects a checkout's repository belongs to.
-fn projects_of<'a>(
+pub(crate) fn projects_of<'a>(
     stored: &StoredOverview,
     projects: &HashMap<devledger_domain::projects::ProjectId, &'a str>,
     checkout: &LocalCheckout,
@@ -156,7 +158,7 @@ fn projects_of<'a>(
         .collect()
 }
 
-fn branch_text(observation: &CheckoutObservation) -> Option<String> {
+pub(crate) fn branch_text(observation: &CheckoutObservation) -> Option<String> {
     let CheckoutObservation::Snapshot(snapshot) = observation else {
         return None;
     };

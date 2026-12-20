@@ -17,17 +17,22 @@ use gtk4::prelude::*;
 
 use super::text::{SidebarItem, ref_subtitle, working_tree_summary};
 use super::{CommitList, Decoration, DetailsPane, FileTarget};
+use crate::bridge::TaskHandle;
 use crate::components::{MasterList, MasterListConfig, RowContent, status_page};
 use crate::context::UiContext;
 use crate::errors::user_message;
+use crate::landing;
 use crate::links;
 use crate::status_text::problem_message;
 use crate::text::count;
+use crate::views::LandingPage;
 
 /// A checkout the user can open in the explorer.
 struct Choice {
     checkout: LocalCheckout,
     label: String,
+    /// Whether its repository is pinned (listed first, ADR 0034).
+    pinned: bool,
 }
 
 /// What was loaded for the open repository.
@@ -53,6 +58,12 @@ struct Inner {
     choices: RefCell<Vec<Choice>>,
     wanted: Cell<Option<LocalCheckoutId>>,
     open_id: Cell<Option<LocalCheckoutId>>,
+    /// The landing page is what is shown (nothing was asked for, or the person
+    /// went back to the list); the checkout last opened stays remembered.
+    on_landing: Cell<bool>,
+    landing: LandingPage,
+    landing_generation: Cell<u64>,
+    landing_task: RefCell<Option<TaskHandle>>,
     sidebar: Rc<MasterList<SidebarItem>>,
     history_title: gtk::Label,
     commits: CommitList,
@@ -95,6 +106,17 @@ impl ExplorerView {
             .hexpand(true)
             .build();
         picker.update_property(&[gtk::accessible::Property::Label("Repository checkout")]);
+        // Type to narrow the list of checkouts.
+        picker.set_enable_search(true);
+        picker.set_expression(Some(&gtk::PropertyExpression::new(
+            gtk::StringObject::static_type(),
+            None::<&gtk::Expression>,
+            "string",
+        )));
+        let all = gtk::Button::builder()
+            .label("All Repositories")
+            .tooltip_text("Back to the list of every repository (pinned first)")
+            .build();
         let refresh = gtk::Button::builder()
             .label("Refresh")
             .tooltip_text("Read the repository again")
@@ -111,6 +133,7 @@ impl ExplorerView {
                 .build(),
         );
         toolbar.append(&picker);
+        toolbar.append(&all);
         toolbar.append(&refresh);
 
         let commits = CommitList::new();
@@ -161,6 +184,8 @@ impl ExplorerView {
 
         let stack = gtk::Stack::builder().hexpand(true).vexpand(true).build();
         stack.add_named(&content, Some("content"));
+        let landing = LandingPage::new();
+        stack.add_named(landing.widget(), Some("landing"));
         stack.add_named(
             &status_page(
                 "view-list-symbolic",
@@ -181,6 +206,10 @@ impl ExplorerView {
             choices: RefCell::new(Vec::new()),
             wanted: Cell::new(None),
             open_id: Cell::new(None),
+            on_landing: Cell::new(true),
+            landing,
+            landing_generation: Cell::new(0),
+            landing_task: RefCell::new(None),
             sidebar,
             history_title,
             commits,
@@ -199,7 +228,7 @@ impl ExplorerView {
             open_note: RefCell::new(None),
             new_note: RefCell::new(None),
         });
-        Inner::wire(&inner, &refresh);
+        Inner::wire(&inner, &refresh, &all);
         Self { root: stack, inner }
     }
 
@@ -261,11 +290,32 @@ fn sidebar_search(item: &SidebarItem) -> String {
 }
 
 impl Inner {
-    fn wire(this: &Rc<Self>, refresh: &gtk::Button) {
+    fn wire(this: &Rc<Self>, refresh: &gtk::Button, all: &gtk::Button) {
         refresh.connect_clicked({
             let this = Rc::clone(this);
             move |_| this.reload_choices(true)
         });
+        all.connect_clicked({
+            let this = Rc::clone(this);
+            move |_| this.show_landing()
+        });
+        this.landing.connect_open({
+            let this = Rc::clone(this);
+            Rc::new(move |id| this.open_from_landing(id))
+        });
+        // Ctrl+P: pick another repository without reaching for the mouse.
+        let shortcuts = gtk::ShortcutController::new();
+        shortcuts.add_shortcut(gtk::Shortcut::new(
+            gtk::ShortcutTrigger::parse_string("<Control>p"),
+            Some(gtk::CallbackAction::new({
+                let this = Rc::clone(this);
+                move |_, _| {
+                    this.open_switcher();
+                    gtk::glib::Propagation::Stop
+                }
+            })),
+        ));
+        this.stack.add_controller(shortcuts);
         this.picker.connect_selected_notify({
             let this = Rc::clone(this);
             move |_| {
@@ -342,24 +392,34 @@ impl Inner {
                     .repositories
                     .list_repositories()?
                     .into_iter()
-                    .map(|r| (r.id, r.name.to_string()))
+                    .map(|r| (r.id, (r.name.to_string(), r.is_pinned())))
                     .collect();
                 let mut choices: Vec<Choice> = services
                     .repositories
                     .list_checkouts()?
                     .into_iter()
                     .map(|checkout| {
-                        let name = checkout
-                            .repository_id
-                            .and_then(|id| names.get(&id).cloned())
+                        let known = checkout.repository_id.and_then(|id| names.get(&id));
+                        let pinned = known.is_some_and(|(_, pinned)| *pinned);
+                        let name = known
+                            .map(|(name, _)| name.clone())
                             .or_else(|| checkout.display_name.clone());
                         let path = checkout.path.to_string_lossy().into_owned();
                         let label =
                             name.map_or_else(|| path.clone(), |name| format!("{name} — {path}"));
-                        Choice { checkout, label }
+                        let label = if pinned {
+                            format!("★ {label}")
+                        } else {
+                            label
+                        };
+                        Choice {
+                            checkout,
+                            label,
+                            pinned,
+                        }
                     })
                     .collect();
-                choices.sort_by_key(|c| c.label.to_lowercase());
+                choices.sort_by_key(|c| landing::order_key(c.pinned, &c.label));
                 Ok(choices)
             },
             move |result| match result {
@@ -373,15 +433,28 @@ impl Inner {
         if choices.is_empty() {
             *self.choices.borrow_mut() = choices;
             self.open_id.set(None);
+            self.on_landing.set(true);
             self.stack.set_visible_child_name("empty");
             return;
         }
 
-        let target_id = self.wanted.take().or(self.open_id.get());
-        let index = target_id
-            .and_then(|id| choices.iter().position(|c| c.checkout.id == id))
+        // What to show: a checkout someone asked for (another view jumped
+        // here) wins; else the one open, unless the person went back to the
+        // list; else the landing page. Nothing is opened just because it is
+        // first alphabetically.
+        let registered: Vec<LocalCheckoutId> = choices.iter().map(|c| c.checkout.id).collect();
+        let target = landing::checkout_to_show(
+            self.wanted.take(),
+            self.open_id.get(),
+            self.on_landing.get(),
+            &registered,
+        );
+        let position = |id: LocalCheckoutId| choices.iter().position(|c| c.checkout.id == id);
+        // The drop-down follows the checkout last opened, even from the list.
+        let index = target
+            .and_then(position)
+            .or_else(|| self.open_id.get().and_then(position))
             .unwrap_or(0);
-        let chosen = choices[index].checkout.id;
 
         self.updating_picker.set(true);
         let labels: Vec<&str> = choices.iter().map(|c| c.label.as_str()).collect();
@@ -389,12 +462,106 @@ impl Inner {
             .splice(0, self.picker_model.n_items(), &labels);
         self.picker.set_selected(u32::try_from(index).unwrap_or(0));
         self.updating_picker.set(false);
+        let chosen = choices[index].checkout.id;
+        // A checkout that was open but is no longer registered is forgotten.
+        let open_is_gone = self.open_id.get().is_some_and(|id| position(id).is_none());
         *self.choices.borrow_mut() = choices;
 
+        if target.is_none() {
+            if open_is_gone {
+                self.open_id.set(None);
+            }
+            self.show_landing();
+            return;
+        }
+        self.on_landing.set(false);
         self.stack.set_visible_child_name("content");
         if force || self.open_id.get() != Some(chosen) {
             self.open_selected_choice();
         }
+    }
+
+    /// Shows the list of every checkout, pinned first, and reads each one
+    /// live. The checkout last opened stays remembered.
+    fn show_landing(self: &Rc<Self>) {
+        self.on_landing.set(true);
+        self.stack.set_visible_child_name("landing");
+        let generation = self.landing_generation.get() + 1;
+        self.landing_generation.set(generation);
+        if let Some(task) = self.landing_task.borrow_mut().take() {
+            task.abort();
+        }
+        let this = Rc::clone(self);
+        self.ctx.call(
+            |services| services.overview.stored(),
+            move |result| {
+                if this.landing_generation.get() != generation {
+                    return;
+                }
+                match result {
+                    Ok(stored) => {
+                        // Rows at once, without readings; then with them.
+                        this.landing.show_readings(&stored, &[]);
+                        this.read_landing(stored, generation);
+                    }
+                    Err(error) => this.ctx.banner().show_error(&user_message(&error)),
+                }
+            },
+        );
+    }
+
+    fn read_landing(
+        self: &Rc<Self>,
+        stored: devledger_application::overview::StoredOverview,
+        generation: u64,
+    ) {
+        let checkouts = stored.checkouts.clone();
+        if checkouts.is_empty() {
+            return;
+        }
+        let this = Rc::clone(self);
+        let handle = self.ctx.run(
+            move |services| async move { services.status.observe(&checkouts).await },
+            move |statuses| {
+                if this.landing_generation.get() == generation {
+                    this.landing.show_readings(&stored, &statuses);
+                }
+            },
+        );
+        *self.landing_task.borrow_mut() = Some(handle);
+    }
+
+    /// A row on the landing page was chosen: open that checkout's graph.
+    fn open_from_landing(self: &Rc<Self>, id: LocalCheckoutId) {
+        let Some(index) = self
+            .choices
+            .borrow()
+            .iter()
+            .position(|c| c.checkout.id == id)
+        else {
+            return;
+        };
+        self.on_landing.set(false);
+        self.updating_picker.set(true);
+        self.picker.set_selected(u32::try_from(index).unwrap_or(0));
+        self.updating_picker.set(false);
+        self.stack.set_visible_child_name("content");
+        // Coming back to the one already open needs no new reading.
+        if self.open_id.get() != Some(id) {
+            self.open_selected_choice();
+        }
+    }
+
+    /// `Ctrl+P`: pops up the list of checkouts to pick from (typing narrows
+    /// it). On the landing page the list is already what is shown.
+    fn open_switcher(&self) {
+        if self.on_landing.get() {
+            return;
+        }
+        self.picker.grab_focus();
+        // The drop-down's own activation (the same as pressing Space on it)
+        // pops the list up.
+        self.picker.activate();
     }
 
     fn open_selected_choice(self: &Rc<Self>) {
